@@ -13,6 +13,18 @@ UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.3
       'Accept': 'application/json, text/plain, */*'}
 errors = []
 BACKOFF = (5, 10, 20, 30)
+
+def _nan_to_none(o):
+    """Browsers can't parse NaN/Infinity in JSON; write null instead."""
+    import math as _m
+    if isinstance(o, float) and (_m.isnan(o) or _m.isinf(o)):
+        return None
+    if isinstance(o, dict):
+        return {k: _nan_to_none(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_nan_to_none(v) for v in o]
+    return o
+
 def is_forbidden(e):
     s = f'{getattr(e, "code", "")} {e}'.lower()
     return '403' in s or 'forbidden' in s or 'http error 401' in s
@@ -838,7 +850,7 @@ def main():
         sys.exit(1)
     os.makedirs(OUT, exist_ok=True)
     for f in ('latest.json', f'{today.isoformat()}.json'):
-        json.dump(brief, open(os.path.join(OUT, f), 'w'), separators=(',', ':'))
+        json.dump(_nan_to_none(brief), open(os.path.join(OUT, f), 'w'), separators=(',', ':'), allow_nan=False)
     # Site-wide last-updated stamp (America/Toronto / ET display)
     months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
     ampm = 'AM' if now.hour < 12 else 'PM'
