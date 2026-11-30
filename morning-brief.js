@@ -69,8 +69,9 @@
     const label=u.label||(u.iso?('Updated '+u.iso.replace('T',' · ').replace(/-0?(\d+)-0?/,(m,d)=>d)+' ET'):'');
     if(label) s.textContent=label;
   }
-  fetch('data/updated.json?t='+Date.now()).then(r=>r.ok?r.json():null).then(showStamp).catch(()=>{});
-  fetch('data/brief/latest.json?t='+Date.now()).then(r=>{if(!r.ok)throw 0;return r.json()}).then(b=>{
+  function load(){
+  fetch('data/updated.json?t='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).then(showStamp).catch(()=>{});
+  return fetch('data/brief/latest.json?t='+Date.now(),{cache:'no-store'}).then(r=>{if(!r.ok)throw 0;return r.json()}).then(b=>{
     render(b);
     // Fallback stamp from brief.generated if updated.json missing
     if(!document.getElementById('site-updated')?.textContent && b.generated){
@@ -82,4 +83,9 @@
       }
     }
   }).catch(()=>{el.innerHTML='<p class="sub">Morning Brief not generated yet. It runs on weekdays starting around 6:50 AM ET, with updates through the day.</p>'});
+  }
+  load();
+  const rb=document.getElementById('mb-refresh');
+  if(rb) rb.addEventListener('click',()=>{if(rb.disabled)return;rb.disabled=true;rb.style.opacity='.5';rb.textContent='⟳…';Promise.resolve(load()).finally(()=>{rb.disabled=false;rb.style.opacity='';rb.textContent='⟳';});});
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')load();});
 })();
