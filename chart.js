@@ -57,6 +57,39 @@
     var d=when instanceof Date?when:new Date(when);
     return new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'long',year:'numeric',month:'long',day:'numeric'}).format(d);
   }
+  function etParts(d){
+    var o={};
+    new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})
+      .formatToParts(d).forEach(function(p){ o[p.type]=parseInt(p.value,10); });
+    if(o.hour===24) o.hour=0;
+    return o;
+  }
+  /* Parse a typed time ("9:42 AM ET", "10:15", "2pm") on the same ET date as refIso. Returns ISO or null. */
+  function parseTimeText(text,refIso){
+    var s=String(text==null?'':text).trim().toUpperCase().replace(/\s*ET$/,'').replace(/\./g,'').trim();
+    var m=/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM|A|P)?$/.exec(s);
+    if(!m) return null;
+    var h=parseInt(m[1],10), min=m[2]==null?0:parseInt(m[2],10), mer=m[3]?m[3].charAt(0):'';
+    if(min>59) return null;
+    if(mer){
+      if(h<1||h>12) return null;
+      if(mer==='P'&&h!==12) h+=12;
+      if(mer==='A'&&h===12) h=0;
+    }else{
+      if(h>23) return null;
+      if(h>=1&&h<=6) h+=12;   /* no AM/PM: 1-6 means afternoon, 7-12 morning/noon, 13-23 as typed */
+    }
+    var ref=new Date(refIso); if(isNaN(ref.getTime())) ref=new Date();
+    var p=etParts(ref);
+    var guess=Date.UTC(p.year,p.month-1,p.day,h,min);
+    var inst=guess;
+    for(var i=0;i<3;i++){
+      var q=etParts(new Date(inst));
+      var wall=Date.UTC(q.year,q.month-1,q.day,q.hour,q.minute);
+      inst=inst+(guess-wall);
+    }
+    return new Date(inst).toISOString();
+  }
   function stamp(now){
     var d=now==null?new Date():(now instanceof Date?now:new Date(now));
     return d.toISOString();
@@ -93,7 +126,7 @@
 
   function derive(state){
     var blocks=allBlocks(state);
-    var tp100Hits=0, activeKites=0, kiteQty=0, capital=0;
+    var tp100Hits=0, activeKites=0, kiteQty=0, capital=0, kiteVal=0;
     blocks.forEach(function(x){
       var b=x.b;
       capital+=blockLocked(b);
@@ -101,6 +134,7 @@
         tp100Hits++;
         var left=kiteLeft(b);
         if(left>0){ activeKites++; kiteQty+=left; }
+        var kv=kiteValue(x.b); if(kv!=null) kiteVal+=kv;
       }
     });
     return {
@@ -112,6 +146,7 @@
       activeKites:activeKites,
       kiteQty:kiteQty,
       lockedCapital:round2(capital),
+      kiteValue:round2(kiteVal),
       lossCapPct:200
     };
   }
@@ -139,7 +174,7 @@
     return l==null?MAX_QTY:l;
   }
 
-  function addEntry(state,tree,priceRaw,qtyRaw,now){
+  function addEntry(state,tree,priceRaw,qtyRaw,now,side){
     if(!canAdd(state,tree)) return {ok:false,error:'Branch not open'};
     var price=parsePrice(priceRaw);
     if(price==null) return {ok:false,error:'Enter entry price'};
@@ -150,8 +185,8 @@
     snapshot(state);
     state.seq+=1;
     state.trees[tree].push({
-      n:state.seq, qty:qty, price:price, status:'open',
-      tp300:false, kiteOk:false, kiteRemaining:null,
+      n:state.seq, qty:qty, price:price, side:side==='put'?'put':'call', status:'open',
+      tp300:false, kiteOk:false, kiteRemaining:null, curPrice:null,
       t:{entry:stamp(now)}
     });
     return {ok:true,qty:qty,clamped:clamped,max:max,
@@ -193,6 +228,30 @@
     return true;
   }
 
+  function setCurrentPrice(state,tree,idx,raw){
+    var b=getBlock(state,tree,idx);
+    if(!b||b.status!=='tp100') return false;
+    if(raw==null||String(raw).trim()===''){ b.curPrice=null; return true; }
+    var n=parsePrice(raw);
+    if(n==null) return false;
+    b.curPrice=n;
+    return true;
+  }
+  function kiteValue(b){
+    if(!b||b.status!=='tp100'||b.curPrice==null) return null;
+    var left=kiteLeft(b);
+    if(!(left>0)) return null;
+    return round2(left*b.curPrice*100);
+  }
+  function setTime(state,tree,idx,key,text){
+    var b=getBlock(state,tree,idx);
+    if(!b||!b.t||!b.t[key]) return false;
+    var iso=parseTimeText(text,b.t[key]);
+    if(!iso) return false;
+    b.t[key]=iso;
+    return true;
+  }
+
   function load(storage){
     try{
       var raw=storage&&storage.getItem(STORAGE_KEY);
@@ -227,7 +286,7 @@
     newState:newState,splitQty:splitQty,targets:targets,cost:cost,label:label,
     formatET:formatET,formatDateET:formatDateET,lockedSize:lockedSize,kiteLeft:kiteLeft,blockLocked:blockLocked,
     derive:derive,canAdd:canAdd,maxQtyAllowed:maxQtyAllowed,addEntry:addEntry,decide:decide,toggle:toggle,
-    setKiteRemaining:setKiteRemaining,undo:undo,load:load,save:save,
+    setKiteRemaining:setKiteRemaining,setCurrentPrice:setCurrentPrice,kiteValue:kiteValue,setTime:setTime,parseTimeText:parseTimeText,undo:undo,load:load,save:save,
     parsePrice:parsePrice,parseQty:parseQty,parseRemaining:parseRemaining,
     formatMoney:formatMoney,formatPrice:formatPrice
   };
@@ -238,9 +297,11 @@
   function $(id){ return document.getElementById(id); }
   function persist(){ save(root.localStorage,state); }
 
-  function tstamp(b,key){
+  function tstamp(b,key,tree,idx){
     var v=b.t&&b.t[key];
-    return v?'<time class="ts" datetime="'+esc(v)+'">'+esc(formatET(v))+'</time>':'';
+    if(!v) return '';
+    var txt=formatET(v);
+    return '<input class="ts" type="text" data-ts data-t="'+tree+'" data-i="'+idx+'" data-k="'+key+'" value="'+esc(txt)+'" style="width:'+(txt.length+1)+'ch" aria-label="Edit time" title="Tap to edit time">';
   }
 
   function renderSummary(){
@@ -272,8 +333,9 @@
       var off=locked!=null&&q>locked;
       return '<button type="button" data-action="quick" data-q="'+q+'"'+(off?' disabled':'')+'>'+q+'</button>';
     }).join('');
-    return '<form class="entry-form" data-form="'+tree+'" autocomplete="off">'+
+    return '<form class="entry-form" data-form="'+tree+'" data-side="call" autocomplete="off">'+
       '<div class="ef-title">Entry '+esc(lab)+'</div>'+
+      '<div class="side-row" role="group" aria-label="QQQ side"><button type="button" class="on call" data-action="side" data-s="call">QQQ Call</button><button type="button" class="put" data-action="side" data-s="put">QQQ Put</button></div>'+
       '<label>Entry price<input name="price" type="text" inputmode="decimal" placeholder="0.20" aria-label="Entry price"></label>'+
       '<div class="hint">$0.01–$0.50 · no add below average</div>'+
       '<label>Contracts<input name="qty" type="text" inputmode="numeric" maxlength="4" value="'+qtyVal+'" placeholder="e.g. 8" aria-label="Contracts"></label>'+
@@ -287,22 +349,25 @@
   function blockHtml(tree,idx,b){
     var lab=label(tree,idx), sp=splitQty(b.qty), tg=targets(b.price);
     var h='<div class="blk st-'+b.status+'">';
-    h+='<div class="blk-top"><span class="blk-id">'+esc(lab)+'</span><span class="blk-main">'+b.qty+' × '+formatPrice(b.price)+'</span>'+
+    h+='<div class="blk-top"><span class="blk-id">'+esc(lab)+'</span>'+(b.side?'<span class="side-badge '+b.side+'">QQQ '+b.side.toUpperCase()+'</span>':'')+'<span class="blk-main">'+b.qty+' × '+formatPrice(b.price)+'</span>'+
        '<span class="blk-cost">'+formatMoney(cost(b.qty,b.price))+'</span></div>';
-    h+='<div class="stamp">In '+tstamp(b,'entry')+'</div>';
+    h+='<div class="stamp">In '+tstamp(b,'entry',tree,idx)+'</div>';
     if(b.status==='open'){
       h+='<div class="tg">TP 100% '+formatPrice(tg.tp100)+' ×'+sp.tp100+' · TP 300% '+formatPrice(tg.tp300)+' ×'+sp.tp300+' · Kite ×'+sp.kite+'</div>';
       h+='<div class="acts"><button class="ok" data-action="tp100" data-t="'+tree+'" data-i="'+idx+'">TP 100% · OK</button>'+
          '<button class="no" data-action="notp" data-t="'+tree+'" data-i="'+idx+'">No TP</button></div>';
     }else if(b.status==='notp'){
-      h+='<div class="term">No TP</div><div class="stamp">'+tstamp(b,'decision')+'</div>';
+      h+='<div class="term">No TP</div><div class="stamp">'+tstamp(b,'decision',tree,idx)+'</div>';
     }else{
-      h+='<div class="done">✓ TP 100% <span class="tg-in">'+formatPrice(tg.tp100)+' ×'+sp.tp100+'</span> '+tstamp(b,'decision')+'</div>';
+      h+='<div class="done">✓ TP 100% <span class="tg-in">'+formatPrice(tg.tp100)+' ×'+sp.tp100+'</span> '+tstamp(b,'decision',tree,idx)+'</div>';
       h+='<div class="acts">'+
         '<button class="'+(b.tp300?'on':'ok')+'" data-action="tp300" data-t="'+tree+'" data-i="'+idx+'">'+(b.tp300?'✓ ':'')+'TP 300% · OK <small>'+formatPrice(tg.tp300)+' ×'+sp.tp300+'</small></button>'+
         '<button class="'+(b.kiteOk?'on':'ok')+'" data-action="kiteOk" data-t="'+tree+'" data-i="'+idx+'">'+(b.kiteOk?'✓ ':'')+'Kite · OK</button></div>';
-      h+='<div class="stamp">'+(b.tp300?'TP 300% '+tstamp(b,'tp300')+' ':'')+(b.kiteOk?'Kite '+tstamp(b,'kite'):'')+'</div>';
-      h+='<label class="kite-left">Kite left <input type="text" inputmode="numeric" data-kite data-t="'+tree+'" data-i="'+idx+'" value="'+kiteLeft(b)+'" aria-label="Kite contracts left"></label>';
+      h+='<div class="stamp">'+(b.tp300?'TP 300% '+tstamp(b,'tp300',tree,idx)+' ':'')+(b.kiteOk?'Kite '+tstamp(b,'kite',tree,idx):'')+'</div>';
+      var kv=kiteValue(b);
+      h+='<div class="kite-row"><label class="kite-left">Kite left <input type="text" inputmode="numeric" data-kite data-t="'+tree+'" data-i="'+idx+'" value="'+kiteLeft(b)+'" aria-label="Kite contracts left"></label>'+
+        '<label class="kite-px">Now <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Now $" data-cur data-t="'+tree+'" data-i="'+idx+'" value="'+(b.curPrice==null?'':b.curPrice)+'" aria-label="Current price"></label>'+
+        '<span class="kv" data-kv>'+(kv==null?'':formatMoney(kv))+'</span></div>';
     }
     return h+'</div>';
   }
@@ -347,6 +412,11 @@
       var a=btn.getAttribute('data-action'), t=btn.getAttribute('data-t'), i=+btn.getAttribute('data-i');
       if(a==='open'){ ui.form=t+':'+i; ui.msg=''; ui.focus=true; renderTrees(); return; }
       if(a==='cancel'){ ui.form=null; ui.msg=''; renderTrees(); return; }
+      if(a==='side'){
+        var fm=btn.closest('form'); fm.setAttribute('data-side',btn.getAttribute('data-s'));
+        fm.querySelectorAll('[data-action="side"]').forEach(function(x){ x.classList.toggle('on',x===btn); });
+        return;
+      }
       if(a==='quick'){
         var f=btn.closest('form'); f.elements.qty.value=btn.getAttribute('data-q'); return;
       }
@@ -361,7 +431,7 @@
     $('trees').addEventListener('submit',function(e){
       e.preventDefault();
       var form=e.target, tree=form.getAttribute('data-form');
-      var r=addEntry(state,tree,form.elements.price.value,form.elements.qty.value);
+      var r=addEntry(state,tree,form.elements.price.value,form.elements.qty.value,null,form.getAttribute('data-side'));
       if(!r.ok){
         var el=form.querySelector('[data-err]'); el.textContent=r.error; return;
       }
@@ -377,8 +447,30 @@
       if(!ok) return;
       persist(); renderSummary();
     }
-    $('trees').addEventListener('input',onKite);
+    function onCur(e){
+      var inp=e.target.closest('input[data-cur]');
+      if(!inp) return;
+      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
+      if(!setCurrentPrice(state,t,i,inp.value)) return;
+      var kvEl=inp.closest('.kite-row').querySelector('[data-kv]');
+      var kv=kiteValue(getBlock(state,t,i));
+      if(kvEl) kvEl.textContent=kv==null?'':formatMoney(kv);
+      persist();
+    }
+    $('trees').addEventListener('input',function(e){ onKite(e); onCur(e); });
+    $('trees').addEventListener('keydown',function(e){
+      if(e.key==='Enter'&&e.target.matches('input[data-ts]')){ e.preventDefault(); e.target.blur(); }
+    });
+    $('trees').addEventListener('focusin',function(e){ if(e.target.matches('input[data-ts]')) e.target.select(); });
     $('trees').addEventListener('change',function(e){
+      var ts=e.target.closest('input[data-ts]');
+      if(ts){
+        var tt=ts.getAttribute('data-t'), ti=+ts.getAttribute('data-i'), tk=ts.getAttribute('data-k');
+        setTime(state,tt,ti,tk,ts.value);
+        var bb=getBlock(state,tt,ti);
+        if(bb&&bb.t[tk]){ ts.value=formatET(bb.t[tk]); ts.style.width=(ts.value.length+1)+'ch'; }
+        persist(); return;
+      }
       onKite(e);
       var inp=e.target.closest('input[data-kite]');
       if(inp){

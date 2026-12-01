@@ -124,4 +124,73 @@ const js = fs.readFileSync(path.join(root, 'chart.js'), 'utf8');
 assert.ok(/root\.print\(\)/.test(js) && /apex-chart-state/.test(js), 'print + storage');
 const nav = fs.readFileSync(path.join(root, 'apex-nav.js'), 'utf8');
 assert.ok(/isChart/.test(nav) && /setTab\('chart'\)/.test(nav) && /'Chart'/.test(nav), 'nav highlights chart');
+
+// ---- Put/Call side, current price, editable timestamps ----
+{
+  let s = C.newState();
+  let r1 = C.addEntry(s, '1', '0.20', '16', new Date('2026-12-01T14:42:00Z'));
+  eq(s.trees['1'][0].side, 'call', 'side defaults to call');
+  C.addEntry(s, '2', '0.20', '16', new Date('2026-12-01T14:50:00Z'), 'put');
+  eq(s.trees['2'][0].side, 'put', 'put stored');
+  C.addEntry(s, '2', '0.20', '16', null, 'bogus');   // branch not open: rejected
+  C.decide(s, '1', 0, 'tp100', new Date('2026-12-01T15:00:00Z'));
+
+  // current price + kite value
+  eq(C.kiteValue(s.trees['1'][0]), null, 'no value without current price');
+  assert.ok(C.setCurrentPrice(s, '1', 0, '0.20'));
+  eq(C.kiteValue(s.trees['1'][0]), 160, 'kite value = 8 x 0.20 x 100');
+  eq(C.derive(s).kiteValue, 160, 'derive kite value');
+  C.setKiteRemaining(s, '1', 0, '2');
+  eq(C.kiteValue(s.trees['1'][0]), 40, 'kite value follows kite left');
+  C.setKiteRemaining(s, '1', 0, '0');
+  eq(C.kiteValue(s.trees['1'][0]), null, 'no value at kite 0');
+  C.setKiteRemaining(s, '1', 0, '8');
+  assert.ok(!C.setCurrentPrice(s, '1', 0, 'abc'), 'junk price rejected');
+  assert.ok(!C.setCurrentPrice(s, '2', 0, '0.3'), 'price only on kite (TP100) blocks');
+  assert.ok(C.setCurrentPrice(s, '1', 0, ''), 'blank clears'); eq(s.trees['1'][0].curPrice, null, 'cleared');
+  C.setCurrentPrice(s, '1', 0, '0.45');
+
+  // editable timestamps
+  eq(C.formatET(s.trees['1'][0].t.entry), '9:42 AM ET', 'entry stamp');
+  assert.ok(C.setTime(s, '1', 0, 'entry', '9:30 AM ET'));
+  eq(C.formatET(s.trees['1'][0].t.entry), '9:30 AM ET', 'entry time edited');
+  eq(s.trees['1'][0].t.entry.slice(0, 10), '2026-12-01', 'edit keeps same ET date');
+  assert.ok(C.setTime(s, '1', 0, 'decision', '10:15'));
+  eq(C.formatET(s.trees['1'][0].t.decision), '10:15 AM ET', '10:15 means morning');
+  assert.ok(C.setTime(s, '1', 0, 'decision', '2pm'));  eq(C.formatET(s.trees['1'][0].t.decision), '2:00 PM ET', '2pm');
+  assert.ok(C.setTime(s, '1', 0, 'decision', '3:05'));  eq(C.formatET(s.trees['1'][0].t.decision), '3:05 PM ET', 'bare 3:05 = PM');
+  assert.ok(C.setTime(s, '1', 0, 'decision', '14:30')); eq(C.formatET(s.trees['1'][0].t.decision), '2:30 PM ET', '24h');
+  assert.ok(!C.setTime(s, '1', 0, 'decision', 'soon'), 'junk time rejected');
+  assert.ok(!C.setTime(s, '1', 0, 'decision', '13:75'), 'bad minutes rejected');
+  assert.ok(!C.setTime(s, '1', 0, 'tp300', '9:45'), 'cannot edit a stamp that does not exist');
+  C.toggle(s, '1', 0, 'tp300'); C.toggle(s, '1', 0, 'kiteOk');
+  assert.ok(C.setTime(s, '1', 0, 'tp300', '11:11 AM') && C.setTime(s, '1', 0, 'kite', '11:12 AM ET'), 'TP300 / Kite times editable');
+  C.decide(s, '2', 0, 'notp');
+  assert.ok(C.setTime(s, '2', 0, 'decision', '9:55 AM'), 'No TP time editable');
+  eq(C.parseTimeText('9:42 AM ET', '2026-07-01T16:00:00Z').slice(0, 16), '2026-07-01T13:42', 'EDT offset applied');
+
+  // persistence of edits + new fields
+  const m2 = {}; const st2 = {getItem: k => m2[k] || null, setItem: (k, v) => { m2[k] = v; }};
+  C.save(st2, s);
+  const back = C.load(st2);
+  eq(C.formatET(back.trees['1'][0].t.entry), '9:30 AM ET', 'edited entry time persisted');
+  eq(C.formatET(back.trees['1'][0].t.kite), '11:12 AM ET', 'edited kite time persisted');
+  eq(C.formatET(back.trees['2'][0].t.decision), '9:55 AM ET', 'edited No TP time persisted');
+  eq(back.trees['1'][0].curPrice, 0.45, 'current price persisted'); eq(back.trees['2'][0].side, 'put', 'side persisted');
+
+  // backwards-compatible saved state (no side / curPrice fields)
+  const legacy = {v:1, seq:1, history:[], trees:{'1':[{n:1,qty:8,price:0.2,status:'tp100',tp300:false,kiteOk:false,kiteRemaining:null,t:{entry:'2026-12-01T15:14:00Z',decision:'2026-12-01T15:30:00Z'}}],'2':[]}};
+  const lst = {getItem: () => JSON.stringify(legacy)};
+  const L = C.load(lst);
+  const dl = C.derive(L);
+  eq(dl.activeKites, 1, 'legacy state loads'); eq(C.kiteValue(L.trees['1'][0]), null, 'legacy has no kite value');
+  assert.ok(C.setCurrentPrice(L, '1', 0, '0.3')); eq(C.kiteValue(L.trees['1'][0]), 120, 'legacy block accepts price (4 x 0.3 x 100)');
+}
+const ch2 = fs.readFileSync(path.join(root, 'chart.html'), 'utf8');
+const js2 = fs.readFileSync(path.join(root, 'chart.js'), 'utf8');
+assert.ok(/data-action="side"/.test(js2) && /QQQ Call/.test(js2) && /QQQ Put/.test(js2), 'QQQ call/put toggle');
+assert.ok(/side-badge/.test(js2) && /\.side-badge/.test(ch2) && /@media print[\s\S]*side-badge/.test(ch2), 'side badge on screen + print');
+assert.ok(/data-cur/.test(js2) && /inputmode="decimal" step="0\.01"/.test(js2) && /placeholder="Now \$"/.test(js2), 'current price input');
+assert.ok(/data-ts/.test(js2) && /input\.ts/.test(ch2) && /@media print[\s\S]*input\.ts/.test(ch2), 'editable timestamp inputs + plain print style');
+console.log('All chart add-on tests passed.');
 console.log('All chart tests passed.');
