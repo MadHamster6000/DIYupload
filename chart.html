@@ -81,7 +81,10 @@ h1 .draft{font-size:.62rem;font-weight:800;letter-spacing:.6px;text-transform:up
 .entry-btn.extra{background:transparent;border:1px dashed var(--accent);color:var(--accent)}
 .blk{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
 .blk.st-tp100{border-color:rgba(34,197,94,.55)}
-.blk.st-notp{border-color:rgba(239,68,68,.5)}
+.blk.st-notp,.blk.st-dead{border-color:rgba(239,68,68,.5)}
+.blk.st-sl{border-color:rgba(245,158,11,.55)}
+.rem{font-size:.85rem;font-weight:700;color:var(--amber);white-space:nowrap}
+.acts .dead{border-color:rgba(245,158,11,.55);color:#f4d08a}
 .blk-top{display:flex;align-items:baseline;gap:8px}
 .blk-id{font-weight:800;color:var(--accent);min-width:1.4em}
 .blk-main{font-weight:600;font-variant-numeric:tabular-nums}
@@ -152,13 +155,13 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
   .sumbar{grid-template-columns:repeat(4,1fr);gap:6px;margin:6px 0}
   .tile,.tree,.blk{background:#fff!important;border:1px solid #444!important;color:#000!important;break-inside:avoid}
   .tile .k,.tile .d,.tg,.stamp,.blk-cost,.blk-pnl,.conn,.conn span,.done .tg-in{color:#333!important;background:#fff!important}
-  .tile.big .v{font-size:16pt}.tile .v,.tile.kites .v,.tile.cap .v,.blk-main,.blk-id,.blk-pnl,.blk-pnl.pos,.blk-pnl.neg,.done,.term{color:#000!important}
+  .tile.big .v{font-size:16pt}.tile .v,.tile.kites .v,.tile.cap .v,.blk-main,.blk-id,.blk-pnl,.blk-pnl.pos,.blk-pnl.neg,.done,.term,.rem{color:#000!important}
   .tree{margin-top:8px;padding:8px}
   .flow{flex-direction:row;align-items:flex-start}
   .stage{flex:1 1 0;max-width:none}
   .conn{width:26px;flex:0 0 26px;height:auto;align-self:stretch;min-height:40px}
   .conn::before{left:0;right:0;top:50%;bottom:auto;border-left:0;border-top:1px solid #000}
-  .kite-left,.kite-px{color:#000}
+  .kite-left,.kite-px,.rem{color:#000!important}
   .side-row{display:none}
   .conn:has(+ .stage > .entry-btn),.conn:has(+ .stage > .entry-form){display:none!important}
   .stage:has(> .entry-btn),.stage:has(> .entry-form){display:none}
@@ -224,7 +227,7 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
 </section>
 </main>
 <footer>Apex Book · Chart (draft)</footer>
-<script src="chart.js?v=4"></script>
+<script src="chart.js?v=5"></script>
 <script src="apex-nav.js"></script>
 </body>
 </html>

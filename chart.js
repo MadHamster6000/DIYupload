@@ -109,25 +109,51 @@
     return first?first.qty:null;
   }
 
+  function slQtyOf(b){
+    if(!b||!b.sl) return 0;
+    var n=b.slQty;
+    if(n==null||n==='') return 0;
+    n=Math.floor(Number(n));
+    if(!isFinite(n)||n<0) return 0;
+    return Math.min(b.qty,n);
+  }
+  function remQty(b){
+    if(!b) return 0;
+    if(!b.sl) return b.qty;
+    return Math.max(0,b.qty-slQtyOf(b));
+  }
+  function workingQty(b){ return b&&b.sl?remQty(b): (b?b.qty:0); }
+
   function kiteLeft(b){
     if(b.status!=='tp100') return 0;
-    return b.kiteRemaining==null?splitQty(b.qty).kite:b.kiteRemaining;
+    return b.kiteRemaining==null?splitQty(workingQty(b)).kite:b.kiteRemaining;
   }
 
-  function noTpPnL(b){
-    if(!b||b.status!=='notp') return 0;
-    if(b.noTpPrice==null) return -cost(b.qty,b.price);
-    return round2((b.noTpPrice-b.price)*b.qty*100);
+  function slPnl(b){
+    var q=slQtyOf(b);
+    if(!q) return 0;
+    if(b.slPrice==null) return -cost(q,b.price);
+    return round2(q*(b.slPrice-b.price)*100);
   }
-  /* Signed P&L: open = -cost; No TP = (temp-entry)*qty*100 or -cost; TP 100% = 0; TP 300% = +cost; plus kite est. */
+  function remPnl(b){
+    var r=workingQty(b);
+    if(b.status==='dead'){
+      if(!r) return 0;
+      if(b.deadPrice==null) return -cost(r,b.price);
+      return round2(r*(b.deadPrice-b.price)*100);
+    }
+    if(b.status==='tp100'){
+      var base=b.tp300?cost(r,b.price):0;
+      var kv=kiteValue(b);
+      if(kv!=null) base=round2(base+kv);
+      return base;
+    }
+    /* open or sl-open: remaining contracts still locked at cost */
+    return r?-cost(r,b.price):0;
+  }
+  /* Signed P&L = slPnl + remPnl (pure TP has slPnl = 0). */
   function blockLocked(b){
-    var c=cost(b.qty,b.price), base=0;
-    if(b.status==='open') base=-c;
-    else if(b.status==='notp') base=noTpPnL(b);
-    else if(b.status==='tp100') base=b.tp300?c:0;
-    var kv=kiteValue(b);
-    if(kv!=null) base=round2(base+kv);
-    return base;
+    return round2(slPnl(b)+remPnl(b));
   }
 
   function derive(state){
@@ -194,7 +220,8 @@
     if(!nm && state.names && state.names[tree]){ nm=String(state.names[tree]).trim(); state.names[tree]=''; }
     state.trees[tree].push({
       n:state.seq, qty:qty, price:price, side:side==='put'?'put':'call', status:'open',
-      name:nm, tp300:false, kiteOk:false, kiteRemaining:null, curPrice:null, noTpPrice:null,
+      name:nm, sl:false, slPrice:null, slQty:null, deadPrice:null,
+      tp300:false, kiteOk:false, kiteRemaining:null, curPrice:null, noTpPrice:null,
       t:{entry:stamp(now)}
     });
     return {ok:true,qty:qty,clamped:clamped,max:max,
@@ -208,12 +235,33 @@
 
   function decide(state,tree,idx,choice,now){
     var b=getBlock(state,tree,idx);
-    if(!b||b.status!=='open') return false;
-    if(choice!=='tp100'&&choice!=='notp') return false;
-    snapshot(state);
-    b.status=choice;
-    b.t.decision=stamp(now);
-    return true;
+    if(!b) return false;
+    if(choice==='notp'||choice==='sl'){
+      if(b.status!=='open') return false;
+      snapshot(state);
+      b.status='sl'; b.sl=true;
+      if(b.slPrice===undefined) b.slPrice=null;
+      if(b.slQty===undefined) b.slQty=null;
+      b.t.sl=stamp(now);
+      return true;
+    }
+    if(choice==='tp100'){
+      if(b.status!=='open'&&b.status!=='sl') return false;
+      if(b.status==='sl'&&remQty(b)<=0) return false;
+      snapshot(state);
+      b.status='tp100';
+      b.t.decision=stamp(now);
+      return true;
+    }
+    if(choice==='dead'){
+      if(b.status!=='sl'||remQty(b)<=0) return false;
+      snapshot(state);
+      b.status='dead';
+      if(b.deadPrice===undefined) b.deadPrice=null;
+      b.t.dead=stamp(now);
+      return true;
+    }
+    return false;
   }
 
   function toggle(state,tree,idx,what,now){
@@ -245,13 +293,37 @@
     b.curPrice=n;
     return true;
   }
-  function setNoTpPrice(state,tree,idx,raw){
+  function setSlPrice(state,tree,idx,raw){
     var b=getBlock(state,tree,idx);
-    if(!b||b.status!=='notp') return false;
-    if(raw==null||String(raw).trim()===''){ b.noTpPrice=null; return true; }
+    if(!b||!b.sl) return false;
+    if(raw==null||String(raw).trim()===''){ b.slPrice=null; return true; }
     var n=Number(String(raw).trim());
     if(!isFinite(n)||n<0) return false;
-    b.noTpPrice=n;
+    b.slPrice=n;
+    return true;
+  }
+  function setSlQty(state,tree,idx,raw){
+    var b=getBlock(state,tree,idx);
+    if(!b||!b.sl) return false;
+    if(raw==null||String(raw).trim()===''){ b.slQty=null; return true; }
+    if(!/^\d{1,4}$/.test(String(raw).trim()) && String(raw).trim()!=='0'){
+      var n0=Number(String(raw).trim());
+      if(!isFinite(n0)||n0<0) return false;
+      b.slQty=Math.min(b.qty,Math.floor(n0));
+      return true;
+    }
+    var n=parseInt(String(raw).trim(),10);
+    if(!isFinite(n)||n<0) return false;
+    b.slQty=Math.min(b.qty,n);
+    return true;
+  }
+  function setDeadPrice(state,tree,idx,raw){
+    var b=getBlock(state,tree,idx);
+    if(!b||b.status!=='dead') return false;
+    if(raw==null||String(raw).trim()===''){ b.deadPrice=null; return true; }
+    var n=Number(String(raw).trim());
+    if(!isFinite(n)||n<0) return false;
+    b.deadPrice=n;
     return true;
   }
   function setBlockName(state,tree,idx,text){
@@ -269,6 +341,13 @@
   function undoBlock(state,tree,idx){
     var arr=state.trees[tree], b=arr&&arr[idx];
     if(!b) return false;
+    if(b.status==='dead'){
+      snapshot(state);
+      b.status='sl';
+      b.deadPrice=null;
+      if(b.t) delete b.t.dead;
+      return true;
+    }
     if(b.status==='tp100' && b.tp300){
       snapshot(state);
       b.tp300=false;
@@ -278,16 +357,16 @@
     if(b.status==='tp100'){
       if(idx<arr.length-1) return false;
       snapshot(state);
-      b.status='open';
+      b.status=b.sl?'sl':'open';
       b.tp300=false; b.kiteOk=false; b.kiteRemaining=null; b.curPrice=null;
       if(b.t){ delete b.t.decision; delete b.t.tp300; delete b.t.kite; }
       return true;
     }
-    if(b.status==='notp'){
+    if(b.status==='sl'||b.status==='notp'){
       snapshot(state);
       b.status='open';
-      b.noTpPrice=null;
-      if(b.t) delete b.t.decision;
+      b.sl=false; b.slPrice=null; b.slQty=null; b.noTpPrice=null; b.deadPrice=null;
+      if(b.t){ delete b.t.sl; delete b.t.decision; delete b.t.dead; }
       return true;
     }
     if(b.status==='open'){
@@ -327,7 +406,20 @@
         if(s.names[t] && s.trees[t] && s.trees[t][0] && !s.trees[t][0].name){
           s.trees[t][0].name=s.names[t];
         }
-        (s.trees[t]||[]).forEach(function(b){ if(b && b.name==null) b.name=''; });
+        (s.trees[t]||[]).forEach(function(b){
+          if(!b) return;
+          if(b.name==null) b.name='';
+          if(b.status==='notp'){
+            b.status='sl'; b.sl=true;
+            if(b.slQty==null) b.slQty=b.qty;
+            if(b.slPrice==null && b.noTpPrice!=null) b.slPrice=b.noTpPrice;
+            if(b.t && b.t.decision && !b.t.sl) b.t.sl=b.t.decision;
+          }
+          if(b.sl==null) b.sl=!!(b.slQty||b.slPrice||b.status==='sl'||b.status==='dead');
+          if(b.slPrice===undefined) b.slPrice=null;
+          if(b.slQty===undefined) b.slQty=null;
+          if(b.deadPrice===undefined) b.deadPrice=null;
+        });
       });
       return s;
     }catch(e){ return newState(); }
@@ -369,9 +461,9 @@
   var api={
     STORAGE_KEY:STORAGE_KEY,TREES:TREES,QUICK_QTY:QUICK_QTY,
     newState:newState,splitQty:splitQty,targets:targets,cost:cost,label:label,
-    formatET:formatET,formatDateET:formatDateET,lockedSize:lockedSize,kiteLeft:kiteLeft,blockLocked:blockLocked,noTpPnL:noTpPnL,defaultKite:defaultKite,
+    formatET:formatET,formatDateET:formatDateET,lockedSize:lockedSize,kiteLeft:kiteLeft,blockLocked:blockLocked,slQtyOf:slQtyOf,remQty:remQty,workingQty:workingQty,slPnl:slPnl,remPnl:remPnl,defaultKite:defaultKite,
     derive:derive,canAdd:canAdd,maxQtyAllowed:maxQtyAllowed,addEntry:addEntry,decide:decide,toggle:toggle,
-    setKiteRemaining:setKiteRemaining,setCurrentPrice:setCurrentPrice,setNoTpPrice:setNoTpPrice,kiteValue:kiteValue,setTime:setTime,parseTimeText:parseTimeText,setName:setName,setBlockName:setBlockName,undo:undo,undoBlock:undoBlock,canUndoBlock:canUndoBlock,load:load,save:save,
+    setKiteRemaining:setKiteRemaining,setCurrentPrice:setCurrentPrice,setSlPrice:setSlPrice,setSlQty:setSlQty,setDeadPrice:setDeadPrice,kiteValue:kiteValue,setTime:setTime,parseTimeText:parseTimeText,setName:setName,setBlockName:setBlockName,undo:undo,undoBlock:undoBlock,canUndoBlock:canUndoBlock,load:load,save:save,
     parsePrice:parsePrice,parseQty:parseQty,parseRemaining:parseRemaining,
     formatMoney:formatMoney,formatSignedMoney:formatSignedMoney,capitalTone:capitalTone,formatPrice:formatPrice
   };
@@ -445,13 +537,30 @@
        '</span></div>';
     h+='<input class="tname" type="text" maxlength="80" data-bname data-t="'+tree+'" data-i="'+idx+'" placeholder="Trade name (e.g. Dec 1 670 Call)" value="'+esc(b.name||'')+'" aria-label="Trade name">';
     h+='<div class="stamp">In '+tstamp(b,'entry',tree,idx)+'</div>';
+    var wq=workingQty(b); sp=splitQty(wq);
+    if(b.sl){
+      h+='<div class="term">SL</div><div class="stamp">'+tstamp(b,'sl',tree,idx)+'</div>';
+      h+='<div class="kite-row sl-row">'+
+        '<label class="kite-px">SL $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="SL $" data-slpx data-t="'+tree+'" data-i="'+idx+'" value="'+(b.slPrice==null?'':b.slPrice)+'" aria-label="Stop-loss price"></label>'+
+        '<label class="kite-px">SL qty <input type="text" inputmode="numeric" maxlength="4" data-slqty data-t="'+tree+'" data-i="'+idx+'" value="'+(b.slQty==null?'':b.slQty)+'" aria-label="Stop-loss contracts"></label>'+
+        '<span class="rem" data-rem data-t="'+tree+'" data-i="'+idx+'">Now: '+remQty(b)+' left</span>'+
+        '</div>';
+    }
     if(b.status==='open'){
       h+='<div class="tg">TP 100% '+formatPrice(tg.tp100)+' ×'+sp.tp100+' · TP 300% '+formatPrice(tg.tp300)+' ×'+sp.tp300+' · Kite ×'+sp.kite+'</div>';
       h+='<div class="acts"><button class="ok" data-action="tp100" data-t="'+tree+'" data-i="'+idx+'">TP 100% · OK</button>'+
-         '<button class="no" data-action="notp" data-t="'+tree+'" data-i="'+idx+'">No TP</button></div>';
-    }else if(b.status==='notp'){
-      h+='<div class="term">No TP</div><div class="stamp">'+tstamp(b,'decision',tree,idx)+'</div>';
-      h+='<div class="kite-row notp-row"><label class="kite-px">Now <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Now $" data-notp data-t="'+tree+'" data-i="'+idx+'" value="'+(b.noTpPrice==null?'':b.noTpPrice)+'" aria-label="Temporary price"></label></div>';
+         '<button class="no" data-action="notp" data-t="'+tree+'" data-i="'+idx+'">No TP / SL</button></div>';
+    }else if(b.status==='sl'){
+      if(remQty(b)>0){
+        h+='<div class="tg">TP 100% '+formatPrice(tg.tp100)+' ×'+sp.tp100+' · TP 300% '+formatPrice(tg.tp300)+' ×'+sp.tp300+' · Kite ×'+sp.kite+'</div>';
+        h+='<div class="acts"><button class="ok" data-action="tp100" data-t="'+tree+'" data-i="'+idx+'">TP 100% · OK</button>'+
+           '<button class="dead" data-action="dead" data-t="'+tree+'" data-i="'+idx+'">Dead</button></div>';
+      }else{
+        h+='<div class="term">Full SL</div>';
+      }
+    }else if(b.status==='dead'){
+      h+='<div class="term">Dead</div><div class="stamp">'+tstamp(b,'dead',tree,idx)+'</div>';
+      h+='<div class="kite-row notp-row"><label class="kite-px">Close $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Close $" data-dead data-t="'+tree+'" data-i="'+idx+'" value="'+(b.deadPrice==null?'':b.deadPrice)+'" aria-label="Close price"></label></div>';
     }else{
       h+='<div class="done">✓ TP 100% <span class="tg-in">'+formatPrice(tg.tp100)+' ×'+sp.tp100+'</span> '+tstamp(b,'decision',tree,idx)+'</div>';
       h+='<div class="acts">'+
@@ -519,7 +628,8 @@
         var f=btn.closest('form'); f.elements.qty.value=btn.getAttribute('data-q'); return;
       }
       if(a==='tp100') decide(state,t,i,'tp100');
-      else if(a==='notp') decide(state,t,i,'notp');
+      else if(a==='notp'||a==='sl') decide(state,t,i,'notp');
+      else if(a==='dead') decide(state,t,i,'dead');
       else if(a==='tp300') toggle(state,t,i,'tp300');
       else if(a==='kiteOk') toggle(state,t,i,'kiteOk');
       else return;
@@ -566,11 +676,28 @@
       if(kvEl) kvEl.textContent=kv==null?'':formatMoney(kv);
       paintPnL(t,i); persist(); renderSummary();
     }
-    function onNoTp(e){
-      var inp=e.target.closest('input[data-notp]');
+    function onSlPx(e){
+      var inp=e.target.closest('input[data-slpx]');
       if(!inp) return;
       var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
-      if(!setNoTpPrice(state,t,i,inp.value)) return;
+      if(!setSlPrice(state,t,i,inp.value)) return;
+      paintPnL(t,i); persist(); renderSummary();
+    }
+    function onSlQty(e){
+      var inp=e.target.closest('input[data-slqty]');
+      if(!inp) return;
+      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
+      if(!setSlQty(state,t,i,inp.value)) return;
+      var b=getBlock(state,t,i);
+      var remEl=document.querySelector('[data-rem][data-t="'+t+'"][data-i="'+i+'"]');
+      if(remEl&&b) remEl.textContent='Now: '+remQty(b)+' left';
+      paintPnL(t,i); persist(); renderSummary();
+    }
+    function onDeadPx(e){
+      var inp=e.target.closest('input[data-dead]');
+      if(!inp) return;
+      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
+      if(!setDeadPrice(state,t,i,inp.value)) return;
       paintPnL(t,i); persist(); renderSummary();
     }
     function onName(e){
@@ -579,12 +706,19 @@
       setBlockName(state,inp.getAttribute('data-t'),+inp.getAttribute('data-i'),inp.value);
       persist();
     }
-    $('trees').addEventListener('input',function(e){ onKite(e); onCur(e); onNoTp(e); onName(e); });
+    $('trees').addEventListener('input',function(e){ onKite(e); onCur(e); onSlPx(e); onSlQty(e); onDeadPx(e); onName(e); });
     $('trees').addEventListener('keydown',function(e){
       if(e.key==='Enter'&&e.target.matches('input[data-ts]')){ e.preventDefault(); e.target.blur(); }
     });
     $('trees').addEventListener('focusin',function(e){ if(e.target.matches('input[data-ts]')) e.target.select(); });
     $('trees').addEventListener('change',function(e){
+      var slq=e.target.closest('input[data-slqty]');
+      if(slq){
+        var t=slq.getAttribute('data-t'), i=+slq.getAttribute('data-i');
+        var b=getBlock(state,t,i);
+        if(b){ slq.value=b.slQty==null?'':b.slQty; persist(); render(); }
+        return;
+      }
       var ts=e.target.closest('input[data-ts]');
       if(ts){
         var tt=ts.getAttribute('data-t'), ti=+ts.getAttribute('data-i'), tk=ts.getAttribute('data-k');

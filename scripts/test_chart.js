@@ -72,21 +72,21 @@ r = C.addEntry(st, '2', '0.25', '8', T('2026-12-01T16:01:00Z'));
 assert.ok(r.ok && !r.clamped && r.qty === 8, 'smaller block allowed');
 eq(C.label('1', 1), '1B', 'extra label');
 
-// No TP ends branch, no extra generated, counts as trade, stays -cost
+// No TP / SL does not end the block; no extra until remaining hits TP 100%
 assert.ok(C.decide(st, '1', 1, 'notp', T('2026-12-01T16:10:00Z')));
-eq(st.trees['1'][1].t.decision, '2026-12-01T16:10:00.000Z', 'No TP timestamp');
-assert.ok(!C.canAdd(st, '1'), 'No TP: no extra branch');
-assert.ok(!C.toggle(st, '1', 1, 'tp300'), 'no TP300 on No TP branch');
-assert.ok(!C.decide(st, '1', 1, 'tp100'), 'cannot re-decide');
+eq(st.trees['1'][1].status, 'sl', 'No TP enters SL mode');
+eq(st.trees['1'][1].t.sl, '2026-12-01T16:10:00.000Z', 'SL timestamp');
+assert.ok(!C.canAdd(st, '1'), 'SL: no extra branch until TP 100%');
+assert.ok(!C.toggle(st, '1', 1, 'tp300'), 'no TP300 until TP 100%');
 eq(C.derive(st).trades, 3, 'trades counted');
-eq(C.derive(st).lockedCapital, -360, 'TP300 +320 + NoTP -480 + open -200');
+eq(C.derive(st).lockedCapital, -360, 'TP300 +320 + SL-open -480 + open -200');
 
 // Entry 2 independent
 let s2 = C.newState();
 C.addEntry(s2, '2', '0.10', '8');
 C.decide(s2, '2', 0, 'notp');
 eq(s2.trees['1'].length, 0, 'entry 1 untouched');
-assert.ok(C.canAdd(s2, '1'), 'entry 1 still open'); assert.ok(!C.canAdd(s2, '2'), 'entry 2 ended');
+assert.ok(C.canAdd(s2, '1'), 'entry 1 still open'); assert.ok(!C.canAdd(s2, '2'), 'SL does not unlock extra');
 eq(C.derive(s2).lockedSize, 8, 'lock from entry 2 first');
 assert.ok(!C.addEntry(s2, '1', '', '8').ok, 'price required');
 eq(C.addEntry(s2, '1', '0.2', '0').ok, false, 'zero contracts rejected');
@@ -169,7 +169,7 @@ assert.ok(/isChart/.test(nav) && /setTab\('chart'\)/.test(nav) && /'Chart'/.test
   C.toggle(s, '1', 0, 'tp300'); C.toggle(s, '1', 0, 'kiteOk');
   assert.ok(C.setTime(s, '1', 0, 'tp300', '11:11 AM') && C.setTime(s, '1', 0, 'kite', '11:12 AM ET'), 'TP300 / Kite times editable');
   C.decide(s, '2', 0, 'notp');
-  assert.ok(C.setTime(s, '2', 0, 'decision', '9:55 AM'), 'No TP time editable');
+  assert.ok(C.setTime(s, '2', 0, 'sl', '9:55 AM'), 'SL time editable');
   eq(C.parseTimeText('9:42 AM ET', '2026-07-01T16:00:00Z').slice(0, 16), '2026-07-01T13:42', 'EDT offset applied');
 
   // persistence of edits + new fields
@@ -178,7 +178,7 @@ assert.ok(/isChart/.test(nav) && /setTab\('chart'\)/.test(nav) && /'Chart'/.test
   const back = C.load(st2);
   eq(C.formatET(back.trees['1'][0].t.entry), '9:30 AM ET', 'edited entry time persisted');
   eq(C.formatET(back.trees['1'][0].t.kite), '11:12 AM ET', 'edited kite time persisted');
-  eq(C.formatET(back.trees['2'][0].t.decision), '9:55 AM ET', 'edited No TP time persisted');
+  eq(C.formatET(back.trees['2'][0].t.sl), '9:55 AM ET', 'edited SL time persisted');
   eq(back.trees['1'][0].curPrice, 0.45, 'current price persisted'); eq(back.trees['2'][0].side, 'put', 'side persisted');
 
   // backwards-compatible saved state (no side / curPrice fields)
@@ -198,7 +198,7 @@ assert.ok(/data-cur/.test(js2) && /inputmode="decimal" step="0\.01"/.test(js2) &
 assert.ok(/data-ts/.test(js2) && /input\.ts/.test(ch2) && /@media print[\s\S]*input\.ts/.test(ch2), 'editable timestamp inputs + plain print style');
 assert.ok(/data-bname/.test(js2) && /Trade name \(e\.g\. Dec 1 670 Call\)/.test(js2), 'trade name input');
 assert.ok(/\.tname/.test(ch2) && /@media print[\s\S]*tname/.test(ch2), 'trade name print style');
-assert.ok(/chart\.js\?v=4/.test(ch2), 'cache-bust chart.js?v=4');
+assert.ok(/chart\.js\?v=5/.test(ch2), 'cache-bust chart.js?v=5');
 assert.ok(/formatSignedMoney/.test(js2) && /\.tile\.cap \.v\.neg/.test(ch2), 'signed capital colors');
 
 // ---- Per-block names, P&L, undo, No TP price + signed Locked Capital (0.2 × 8 path) ----
@@ -263,42 +263,13 @@ assert.ok(/formatSignedMoney/.test(js2) && /\.tile\.cap \.v\.neg/.test(ch2), 'si
   C.decide(m, '1', 0, 'tp100');
   eq(C.derive(m).lockedCapital, -160, 'TP100 (0) + open (-160)');
   C.decide(m, '2', 0, 'notp');
-  eq(C.derive(m).lockedCapital, -160, 'No TP stays -cost');
+  eq(C.derive(m).lockedCapital, -160, 'SL-open with no slQty stays -cost');
   C.toggle(m, '1', 0, 'tp300');
-  eq(C.derive(m).lockedCapital, 0, '+160 + NoTP -160 = 0');
+  eq(C.derive(m).lockedCapital, 0, '+160 + SL-open -160 = 0');
   C.setCurrentPrice(m, '1', 0, '0.6');
   eq(C.derive(m).lockedCapital, 120, 'multi: +160 -160 + kite 120');
 
-  let n = C.newState();
-  C.addEntry(n, '1', '0.2', '8');
-  C.decide(n, '1', 0, 'notp');
-  eq(C.derive(n).lockedCapital, -160, 'No TP alone is -cost');
-  eq(C.blockLocked(n.trees['1'][0]), -160, 'block P&L matches summary (blank temp)');
-  eq(C.noTpPnL(n.trees['1'][0]), -160, 'noTpPnL defaults to -cost');
-  assert.ok(C.setNoTpPrice(n, '1', 0, '0.10'));
-  eq(n.trees['1'][0].noTpPrice, 0.1, 'temp price stored');
-  eq(C.noTpPnL(n.trees['1'][0]), -80, '0.10 vs 0.20 × 8 × 100 = -80');
-  eq(C.blockLocked(n.trees['1'][0]), -80, 'block P&L uses temp price');
-  eq(C.derive(n).lockedCapital, -80, 'Locked Capital follows No TP temp price');
-  eq(C.formatSignedMoney(-80), '-$80.00', 'format -$80');
-  assert.ok(C.setNoTpPrice(n, '1', 0, '0.30'));
-  eq(C.blockLocked(n.trees['1'][0]), 80, 'temp above entry is profit');
-  assert.ok(C.setNoTpPrice(n, '1', 0, '0'));
-  eq(C.blockLocked(n.trees['1'][0]), -160, 'temp 0 = full loss');
-  assert.ok(C.setNoTpPrice(n, '1', 0, ''));
-  eq(n.trees['1'][0].noTpPrice, null, 'blank clears temp price');
-  eq(C.derive(n).lockedCapital, -160, 'cleared temp returns to -cost');
-  assert.ok(!C.setNoTpPrice(n, '1', 0, 'abc'), 'junk temp rejected');
-  assert.ok(!C.setNoTpPrice(n, '1', 0, '-1'), 'negative temp rejected');
-
-  // persist noTpPrice
-  const nmem = {}; const nstore = {getItem: k => nmem[k] || null, setItem: (k, v) => { nmem[k] = v; }};
-  C.setNoTpPrice(n, '1', 0, '0.10');
-  C.save(nstore, n);
-  eq(C.load(nstore).trees['1'][0].noTpPrice, 0.1, 'noTpPrice persisted');
-  eq(C.derive(C.load(nstore)).lockedCapital, -80, 'loaded No TP P&L is -80');
-
-  // Per-block P&L equals Locked Capital sum
+  // Per-block P&L equals Locked Capital sum (pure TP + full SL)
   let p = C.newState();
   C.addEntry(p, '1', '0.2', '8'); // -160 open
   eq(C.blockLocked(p.trees['1'][0]), -160, 'open block P&L -$160');
@@ -310,8 +281,9 @@ assert.ok(/formatSignedMoney/.test(js2) && /\.tile\.cap \.v\.neg/.test(ch2), 'si
   eq(C.blockLocked(p.trees['1'][0]), 280, 'TP300 + kite est +$280');
   C.addEntry(p, '2', '0.2', '8');
   C.decide(p, '2', 0, 'notp');
-  C.setNoTpPrice(p, '2', 0, '0.10');
-  eq(C.blockLocked(p.trees['2'][0]), -80, 'entry 2 No TP P&L -$80');
+  C.setSlQty(p, '2', 0, '8');
+  C.setSlPrice(p, '2', 0, '0.10');
+  eq(C.blockLocked(p.trees['2'][0]), -80, 'entry 2 full SL P&L -$80');
   eq(C.derive(p).lockedCapital, 200, 'summary = 280 + (-80)');
   eq(C.derive(p).lockedCapital, C.blockLocked(p.trees['1'][0]) + C.blockLocked(p.trees['2'][0]), 'tile equals sum of block P&L');
 
@@ -327,11 +299,13 @@ assert.ok(/formatSignedMoney/.test(js2) && /\.tile\.cap \.v\.neg/.test(ch2), 'si
   eq(u.trees['1'][0].status, 'open', 'restored as open');
 
   C.decide(u, '1', 0, 'notp');
-  C.setNoTpPrice(u, '1', 0, '0.10');
-  assert.ok(C.undoBlock(u, '1', 0), 'undo No TP reverts to open');
-  eq(u.trees['1'][0].status, 'open', 'No TP → open');
-  eq(u.trees['1'][0].noTpPrice, null, 'temp price cleared');
-  assert.ok(!u.trees['1'][0].t.decision, 'No TP timestamp cleared');
+  C.setSlPrice(u, '1', 0, '0.10');
+  C.setSlQty(u, '1', 0, '4');
+  assert.ok(C.undoBlock(u, '1', 0), 'undo SL reverts to open');
+  eq(u.trees['1'][0].status, 'open', 'SL → open');
+  eq(u.trees['1'][0].sl, false, 'sl flag cleared');
+  eq(u.trees['1'][0].slPrice, null, 'sl price cleared');
+  assert.ok(!u.trees['1'][0].t.sl, 'SL timestamp cleared');
 
   C.decide(u, '1', 0, 'tp100');
   C.toggle(u, '1', 0, 'tp300');
@@ -371,7 +345,133 @@ assert.ok(/formatSignedMoney/.test(js2) && /\.tile\.cap \.v\.neg/.test(ch2), 'si
   eq(u.trees['2'].length, 1, 'tree 2 untouched');
 }
 
-assert.ok(/data-bname/.test(js2) && /undo-block/.test(js2) && /data-notp/.test(js2), 'per-block name, undo, No TP price hooks');
+assert.ok(/data-bname/.test(js2) && /undo-block/.test(js2) && /data-slpx/.test(js2) && /data-slqty/.test(js2) && /data-dead/.test(js2), 'per-block name, undo, SL and Dead hooks');
 assert.ok(/blk-undo/.test(ch2) && /blk-pnl/.test(ch2) && /@media print[\s\S]*blk-undo/.test(ch2), 'block undo hidden in print');
+assert.ok(/No TP \/ SL/.test(js2) && /Now: '/.test(js2), 'No TP / SL button and Now left label');
+
+// ---- 3 cases: Pure TP, Partial SL then TP, Partial SL then Dead ----
+{
+  // Case 1 — Pure TP (unchanged)
+  let a = C.newState();
+  C.addEntry(a, '1', '0.2', '8');
+  eq(C.blockLocked(a.trees['1'][0]), -160, 'case1 open -$160');
+  C.decide(a, '1', 0, 'tp100');
+  eq(C.blockLocked(a.trees['1'][0]), 0, 'case1 TP100 $0');
+  eq(C.kiteLeft(a.trees['1'][0]), 2, 'case1 kite left 2');
+  assert.ok(C.canAdd(a, '1'), 'case1 unlocks child');
+  C.toggle(a, '1', 0, 'tp300');
+  eq(C.blockLocked(a.trees['1'][0]), 160, 'case1 TP300 +$160');
+  C.setCurrentPrice(a, '1', 0, '0.6');
+  eq(C.blockLocked(a.trees['1'][0]), 280, 'case1 +160 + kite 120 = +$280');
+
+  // Case 2 — Partial SL then TP
+  let b = C.newState();
+  C.addEntry(b, '1', '0.2', '8');
+  assert.ok(C.decide(b, '1', 0, 'notp'));
+  eq(b.trees['1'][0].status, 'sl', 'case2 enters SL, does not end');
+  eq(C.remQty(b.trees['1'][0]), 8, 'case2 Now: 8 left before slQty');
+  assert.ok(!C.canAdd(b, '1'), 'case2 no child yet');
+  assert.ok(C.setSlPrice(b, '1', 0, '0.07'));
+  assert.ok(C.setSlQty(b, '1', 0, '4'));
+  eq(C.slQtyOf(b.trees['1'][0]), 4, 'case2 sl qty 4');
+  eq(C.remQty(b.trees['1'][0]), 4, 'case2 Now: 4 left');
+  eq(C.slPnl(b.trees['1'][0]), -52, 'case2 slPnl 4×(0.07-0.20)×100=-52');
+  eq(C.blockLocked(b.trees['1'][0]), -132, 'case2 SL-open -52 + rem -80');
+  assert.ok(!C.setSlQty(b, '1', 0, '-1'), 'negative slQty rejected');
+  assert.ok(C.setSlQty(b, '1', 0, '99'));
+  eq(C.slQtyOf(b.trees['1'][0]), 8, 'slQty clamped to qty');
+  C.setSlQty(b, '1', 0, '4');
+  assert.ok(C.decide(b, '1', 0, 'tp100'), 'case2 TP100 on remaining');
+  eq(C.workingQty(b.trees['1'][0]), 4, 'TP split uses remQty 4');
+  eq(C.kiteLeft(b.trees['1'][0]), 1, 'kite left defaults to 25% of rem 4');
+  eq(C.splitQty(4).tp100, 2, 'rem split 50/25/25');
+  eq(C.blockLocked(b.trees['1'][0]), -52, 'case2 TP100 remPnl 0 + sl -52');
+  assert.ok(C.canAdd(b, '1'), 'case2 TP100 unlocks child');
+  const child = C.addEntry(b, '1', '0.25', '8', null, 'put', 'Dec 1 671 Put');
+  assert.ok(child.ok, 'child block added');
+  C.toggle(b, '1', 0, 'tp300');
+  eq(C.remPnl(b.trees['1'][0]), 80, 'case2 remPnl +rem cost 80');
+  eq(C.blockLocked(b.trees['1'][0]), 28, 'case2 TP300 -52+80=+28');
+  C.setCurrentPrice(b, '1', 0, '0.6');
+  eq(C.kiteValue(b.trees['1'][0]), 60, 'case2 kite 1×0.6×100');
+  eq(C.blockLocked(b.trees['1'][0]), 88, 'case2 +28 + kite 60 = +88');
+  eq(C.derive(b).lockedCapital, C.blockLocked(b.trees['1'][0]) + C.blockLocked(b.trees['1'][1]), 'case2 tile sums parent+child');
+
+  // persist SL + kite after TP
+  const smem = {}; const sstore = {getItem: k => smem[k] || null, setItem: (k, v) => { smem[k] = v; }};
+  C.save(sstore, b);
+  const b2 = C.load(sstore);
+  eq(b2.trees['1'][0].slQty, 4, 'slQty persisted');
+  eq(b2.trees['1'][0].slPrice, 0.07, 'slPrice persisted');
+  eq(C.blockLocked(b2.trees['1'][0]), 88, 'loaded case2 P&L');
+
+  // Case 3 — Partial SL then Dead
+  let d = C.newState();
+  C.addEntry(d, '1', '0.2', '8');
+  C.decide(d, '1', 0, 'notp');
+  C.setSlPrice(d, '1', 0, '0.07');
+  C.setSlQty(d, '1', 0, '4');
+  assert.ok(C.decide(d, '1', 0, 'dead', T('2026-12-01T16:40:00Z')));
+  eq(d.trees['1'][0].status, 'dead', 'case3 dead');
+  eq(d.trees['1'][0].t.dead, '2026-12-01T16:40:00.000Z', 'dead timestamp');
+  eq(C.blockLocked(d.trees['1'][0]), -132, 'case3 blank Close $ = sl-52 + rem-80');
+  assert.ok(C.setDeadPrice(d, '1', 0, '0.05'));
+  eq(C.remPnl(d.trees['1'][0]), -60, 'case3 rem 4×(0.05-0.20)×100=-60');
+  eq(C.blockLocked(d.trees['1'][0]), -112, 'case3 total -52-60=-112');
+  assert.ok(!C.canAdd(d, '1'), 'dead does not unlock child');
+  assert.ok(C.setTime(d, '1', 0, 'dead', '3:45 PM ET'));
+  eq(C.formatET(d.trees['1'][0].t.dead), '3:45 PM ET', 'dead time editable');
+  assert.ok(C.setDeadPrice(d, '1', 0, ''));
+  eq(C.blockLocked(d.trees['1'][0]), -132, 'blank Close $ back to -rem cost');
+  assert.ok(!C.setDeadPrice(d, '1', 0, 'abc'), 'junk close rejected');
+
+  // Full SL: rem 0, hide TP/Dead
+  let f = C.newState();
+  C.addEntry(f, '1', '0.2', '8');
+  C.decide(f, '1', 0, 'notp');
+  C.setSlQty(f, '1', 0, '8');
+  C.setSlPrice(f, '1', 0, '0.10');
+  eq(C.remQty(f.trees['1'][0]), 0, 'full SL Now: 0 left');
+  eq(C.blockLocked(f.trees['1'][0]), -80, 'full SL 8×(0.10-0.20)×100=-80');
+  assert.ok(!C.decide(f, '1', 0, 'tp100'), 'no TP100 when rem 0');
+  assert.ok(!C.decide(f, '1', 0, 'dead'), 'no Dead when rem 0');
+  assert.ok(!C.canAdd(f, '1'), 'full SL does not unlock child');
+  C.setSlPrice(f, '1', 0, '');
+  eq(C.blockLocked(f.trees['1'][0]), -160, 'full SL blank price = -cost');
+
+  // Migrate old notp / noTpPrice
+  const legacyNotp = {v:1, seq:1, history:[], names:{'1':'','2':''}, trees:{'1':[{n:1,qty:8,price:0.2,status:'notp',noTpPrice:0.1,tp300:false,kiteOk:false,kiteRemaining:null,t:{entry:'2026-12-01T15:14:00Z',decision:'2026-12-01T16:10:00Z'}}],'2':[]}};
+  const Ln = C.load({getItem: () => JSON.stringify(legacyNotp)});
+  eq(Ln.trees['1'][0].status, 'sl', 'legacy notp → sl');
+  eq(Ln.trees['1'][0].slQty, 8, 'legacy full slQty');
+  eq(Ln.trees['1'][0].slPrice, 0.1, 'legacy slPrice from noTpPrice');
+  eq(C.blockLocked(Ln.trees['1'][0]), -80, 'legacy P&L -80');
+  eq(C.formatET(Ln.trees['1'][0].t.sl), '11:10 AM ET', 'legacy decision stamp copied to sl');
+
+  // Per-block Undo across SL / TP / Dead
+  let u3 = C.newState();
+  C.addEntry(u3, '1', '0.2', '8');
+  C.decide(u3, '1', 0, 'notp');
+  C.setSlPrice(u3, '1', 0, '0.07'); C.setSlQty(u3, '1', 0, '4');
+  C.decide(u3, '1', 0, 'dead');
+  assert.ok(C.undoBlock(u3, '1', 0), 'Dead → SL-open');
+  eq(u3.trees['1'][0].status, 'sl', 'undone dead is sl');
+  assert.ok(!u3.trees['1'][0].t.dead, 'dead stamp cleared');
+  C.decide(u3, '1', 0, 'tp100');
+  C.toggle(u3, '1', 0, 'tp300');
+  assert.ok(C.undoBlock(u3, '1', 0), 'TP300 → TP100');
+  eq(u3.trees['1'][0].status, 'tp100', 'still tp100');
+  eq(u3.trees['1'][0].tp300, false, 'tp300 cleared');
+  assert.ok(C.undoBlock(u3, '1', 0), 'TP100 → SL-open (SL exists)');
+  eq(u3.trees['1'][0].status, 'sl', 'back to sl');
+  eq(u3.trees['1'][0].slQty, 4, 'sl qty kept');
+  assert.ok(!u3.trees['1'][0].t.decision, 'tp100 stamp cleared');
+  assert.ok(C.undoBlock(u3, '1', 0), 'SL → open');
+  eq(u3.trees['1'][0].status, 'open', 'back to open');
+  eq(u3.trees['1'][0].sl, false, 'sl cleared');
+  assert.ok(C.undoBlock(u3, '1', 0), 'open → removed');
+  eq(u3.trees['1'].length, 0, 'removed');
+  assert.ok(C.undo(u3), 'global undo restores');
+}
 console.log('All chart add-on tests passed.');
 console.log('All chart tests passed.');
