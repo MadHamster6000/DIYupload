@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0f0c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="site.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16.png">
+<link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Apex Book">
+<meta name="application-name" content="Apex Book">
+<link rel="stylesheet" href="apex.css">
+<title>Calculator — Apex Book</title>
+<meta name="description" content="Apex Book option calculator: contract quantity × price × 100, TP 100% / TP 300% targets, and a two-contract kite or sold tracker.">
+<style>
+:root{--bg:#0e0f0c;--panel:#121826;--panel2:#182032;--line:#263048;--text:#e6ebf5;--muted:#8a96ad;--accent:#4f8cff;--green:#22c55e;--red:#ef4444;--amber:#f59e0b;--purple:#a78bfa}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:70px}
+body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+header.top{position:sticky;top:0;z-index:50;background:rgba(14,15,12,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.top-inner{max-width:1200px;margin:0 auto;display:flex;align-items:center;gap:16px;padding:10px 16px;overflow-x:auto}
+.brand{font-weight:800;white-space:nowrap;letter-spacing:.3px}.brand span{color:var(--accent)}
+nav{display:flex;gap:6px}
+nav a{color:var(--muted);text-decoration:none;padding:7px 12px;border-radius:8px;white-space:nowrap;font-size:.92rem}
+nav a:hover,nav a.active{color:var(--text);background:var(--panel2)}
+main{max-width:1200px;margin:0 auto;padding:20px 16px 60px}
+section.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:28px}
+h1{font-size:1.6rem;margin:0 0 4px}h2{font-size:1.3rem;margin:0 0 4px}h3{font-size:1rem;margin:18px 0 8px;color:var(--muted);font-weight:600}
+.sub{color:var(--muted);margin:0 0 18px;font-size:.93rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+label{display:block;font-size:.8rem;color:var(--muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.4px}
+input,select{width:100%;padding:10px 12px;font-size:1rem;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;font-variant-numeric:tabular-nums}
+input:focus,select:focus{outline:none;border-color:var(--accent)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+button{padding:9px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer;font-size:.9rem}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:14px 0}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px}
+.stat .k{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.stat .v{font-size:1.25rem;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .d{margin-top:4px;font-size:.82rem;color:var(--muted);line-height:1.35}
+.stat.tp .v{color:var(--green)}
+.note{background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.3);color:#f4d08a;padding:10px 12px;border-radius:8px;font-size:.88rem;margin-top:12px}
+footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
+.qty-row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.qty-row button{min-width:52px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.contract{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:14px}
+.contract.is-kite{border-color:rgba(167,139,250,.55);background:linear-gradient(180deg,rgba(167,139,250,.10),var(--panel2))}
+.contract.is-sold{border-color:rgba(138,150,173,.45);opacity:.92}
+.contract-top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+.contract h3{margin:0;color:var(--text);font-size:1rem;font-weight:700}
+.contract-status{font-size:.75rem;font-weight:800;letter-spacing:.4px;text-transform:uppercase;color:var(--muted)}
+.contract-status.is-kite{color:var(--purple)}
+.contract-status.is-sold{color:var(--amber)}
+.mark-btns{display:flex;flex-wrap:wrap;gap:8px}
+.mark-btns button{flex:1;min-width:88px;min-height:44px;font-weight:600}
+.mark-btns button[data-mark="kite"].active{background:#6d5af0;border-color:#6d5af0;color:#fff}
+.mark-btns button[data-mark="sold"].active{background:var(--amber);border-color:var(--amber);color:#1a1408}
+@media(max-width:760px){.two{grid-template-columns:1fr}section.card{padding:16px}h1{font-size:1.3rem}}
+</style>
+</head>
+<body>
+<header class="top"><div class="top-inner">
+  <div class="brand-row">
+    <a class="brand" href="index.html">🐹 <span class="brand-pre">MadHamster&nbsp;</span><span>Apex Book</span></a>
+    <span class="nav-current" id="nav-current">Calculator</span>
+  </div>
+  <div class="nav-wrap">
+  <nav id="nav" class="pills">
+    <a href="index.html" class="nav-primary">← Desk</a>
+    <a href="journal.html" class="nav-primary">📸 Trade Journal</a>
+    <a href="reference.html" class="nav-primary">📚 Reference</a>
+    <a href="calculator.html" class="nav-primary active">🧮 Calculator</a>
+  </nav>
+  </div>
+</div></header>
+<nav class="tabbar" aria-label="Primary">
+  <a href="index.html#morning-brief" data-tab="brief"><span class="tab-ic" aria-hidden="true">☀️</span><span>Brief</span></a>
+  <a href="journal.html" data-tab="journal"><span class="tab-ic" aria-hidden="true">📋</span><span>Journal</span></a>
+  <a href="index.html#playbook" data-tab="playbook"><span class="tab-ic" aria-hidden="true">🎯</span><span>Playbook</span></a>
+  <a href="reference.html" data-tab="reference"><span class="tab-ic" aria-hidden="true">📚</span><span>Reference</span></a>
+  <a href="calculator.html" data-tab="calculator" aria-label="Calculator"><span class="tab-ic" aria-hidden="true">🧮</span><span>Calc</span></a>
+</nav>
+
+<main>
+<section class="card" id="calculator">
+  <h1>🧮 Option Calculator</h1>
+  <p class="sub">Quantity × price × 100 (one contract = 100 shares). Targets follow the playbook: TP 100% is price × 2, TP 300% is price × 4. The two remaining contracts can be marked <b>Kite</b> or <b>Sold</b> — same “rest kite” idea as Kite Management. All figures stay in this browser.</p>
+
+  <div class="grid">
+    <div>
+      <label for="qty">Option quantity</label>
+      <input id="qty" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" placeholder="e.g. 4" aria-label="Option quantity">
+      <div class="qty-row" role="group" aria-label="Quick quantity">
+        <button type="button" data-quick-qty="4">4</button>
+        <button type="button" data-quick-qty="8">8</button>
+        <button type="button" data-quick-qty="16">16</button>
+        <button type="button" data-quick-qty="20">20</button>
+      </div>
+    </div>
+    <div>
+      <label for="price">Option price</label>
+      <input id="price" type="number" inputmode="decimal" step="0.01" min="0" placeholder="e.g. 0.20" aria-label="Option price">
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat">
+      <div class="k">Total</div>
+      <div class="v" id="calcTotal">—</div>
+      <div class="d">qty × price × 100</div>
+    </div>
+    <div class="stat tp">
+      <div class="k">TP 100% · price × 2</div>
+      <div class="v" id="tp100Price">—</div>
+      <div class="d" id="tp100Detail"></div>
+    </div>
+    <div class="stat tp">
+      <div class="k">TP 300% · price × 4</div>
+      <div class="v" id="tp300Price">—</div>
+      <div class="d" id="tp300Detail"></div>
+    </div>
+  </div>
+</section>
+
+<section class="card" id="contract-tracker">
+  <h2>🪁 Contract tracker</h2>
+  <p class="sub">Track the two rest-kite contracts. Tap <b>Kite</b> or <b>Sold</b> to mark one; tap again to clear that mark. Reset clears both marks without wiping the calculator inputs.</p>
+  <div class="two">
+    <div class="contract" data-contract-card="0">
+      <div class="contract-top">
+        <h3>Contract 1</h3>
+        <span class="contract-status" data-contract-status="0">Open</span>
+      </div>
+      <div class="mark-btns">
+        <button type="button" data-contract="0" data-mark="kite" aria-pressed="false">Kite</button>
+        <button type="button" data-contract="0" data-mark="sold" aria-pressed="false">Sold</button>
+      </div>
+    </div>
+    <div class="contract" data-contract-card="1">
+      <div class="contract-top">
+        <h3>Contract 2</h3>
+        <span class="contract-status" data-contract-status="1">Open</span>
+      </div>
+      <div class="mark-btns">
+        <button type="button" data-contract="1" data-mark="kite" aria-pressed="false">Kite</button>
+        <button type="button" data-contract="1" data-mark="sold" aria-pressed="false">Sold</button>
+      </div>
+    </div>
+  </div>
+  <div class="btns">
+    <button type="button" id="calcReset">Reset marks</button>
+    <button type="button" id="calcClear">Clear all</button>
+  </div>
+</section>
+
+<div class="note">⚠️ Educational tool only — not financial advice. Options can expire worthless. Calculator inputs and kite/sold marks stay in your browser (localStorage).</div>
+</main>
+<footer>MadHamster Apex Book · free &amp; open on GitHub Pages</footer>
+<script src="calculator.js"></script>
+<script src="apex-nav.js"></script>
+</body>
+</html>

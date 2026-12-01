@@ -4,6 +4,7 @@
   const isIndex=path===''||path==='index.html';
   const isJournal=path.indexOf('journal')!==-1;
   const isRef=path.indexOf('reference')!==-1;
+  const isCalc=path.indexOf('calculator')!==-1;
   const current=document.getElementById('nav-current');
   const pills=[...document.querySelectorAll('#nav a')];
 
@@ -45,6 +46,7 @@
 
   if(isJournal) setTab('journal');
   else if(isRef) setTab('reference');
+  else if(isCalc) setTab('calculator');
   else setTab(location.hash==='#playbook'?'playbook':'brief');
 
   if(isIndex||isRef){
@@ -66,6 +68,12 @@
     else if(isRef) activatePill('moonshot');
   }else if(isJournal){
     if(current){ current.hidden=false; current.textContent='Journal'; }
+  }else if(isCalc){
+    if(current){ current.hidden=false; current.textContent='Calculator'; }
+    pills.forEach(a=>{
+      const href=a.getAttribute('href')||'';
+      a.classList.toggle('active', href.indexOf('calculator')!==-1);
+    });
   }
 
   window.addEventListener('hashchange',()=>{
