@@ -6,7 +6,7 @@
   var MAX_QTY=9999;
   var HISTORY_MAX=30;
 
-  function newState(){ return {v:1, seq:0, trees:{'1':[],'2':[]}, history:[]}; }
+  function newState(){ return {v:1, seq:0, trees:{'1':[],'2':[]}, names:{'1':'','2':''}, history:[]}; }
 
   function round2(n){ return Math.round(n*100)/100; }
   function toNum(v){ var n=Number(String(v==null?'':v).trim()); return isFinite(n)?n:NaN; }
@@ -32,14 +32,15 @@
     return Math.min(MAX_QTY,Math.floor(n));
   }
 
-  /* 25% at +100%, 25% at +300%, remainder (about 50%) to kite. */
+  /* 50% sold at TP 100% (recovers cost), 25% at TP 300%, 25% kite. */
   function splitQty(qty){
     var q=Math.max(0,Math.floor(qty));
     var quarter=Math.max(1,Math.round(q*0.25));
-    var tp100=Math.min(q,quarter);
-    var tp300=Math.min(q-tp100,quarter);
-    return {tp100:tp100,tp300:tp300,kite:q-tp100-tp300};
+    var kite=Math.min(q,quarter);
+    var tp300=Math.min(Math.max(0,q-kite),quarter);
+    return {tp100:q-kite-tp300,tp300:tp300,kite:kite};
   }
+  function defaultKite(qty){ return splitQty(qty).kite; }
 
   function targets(price){ return {tp100:price*2,tp300:price*4}; }
   function cost(qty,price){ return round2(qty*price*100); }
@@ -113,15 +114,14 @@
     return b.kiteRemaining==null?splitQty(b.qty).kite:b.kiteRemaining;
   }
 
-  /* Capital still riding: open entries at full cost, TP100 blocks at kite left (+ unsold TP300 leg), No TP = 0. */
+  /* Signed P&L: open/No TP = -cost, TP 100% = 0, TP 300% = +cost, plus kite market value when priced. */
   function blockLocked(b){
-    if(b.status==='open') return cost(b.qty,b.price);
-    if(b.status==='tp100'){
-      var sp=splitQty(b.qty);
-      var riding=kiteLeft(b)+(b.tp300?0:sp.tp300);
-      return round2(riding*b.price*100);
-    }
-    return 0;
+    var c=cost(b.qty,b.price), base=0;
+    if(b.status==='open'||b.status==='notp') base=-c;
+    else if(b.status==='tp100') base=b.tp300?c:0;
+    var kv=kiteValue(b);
+    if(kv!=null) base=round2(base+kv);
+    return base;
   }
 
   function derive(state){
@@ -261,6 +261,8 @@
       TREES.forEach(function(t){ if(!Array.isArray(s.trees[t])) s.trees[t]=[]; });
       if(!Array.isArray(s.history)) s.history=[];
       s.seq=s.seq||0;
+      if(!s.names) s.names={'1':'','2':''};
+      TREES.forEach(function(t){ if(typeof s.names[t]!=='string') s.names[t]=''; });
       return s;
     }catch(e){ return newState(); }
   }
@@ -268,9 +270,25 @@
     try{ storage.setItem(STORAGE_KEY,JSON.stringify(state)); }catch(e){}
   }
 
+  function setName(state,tree,text){
+    if(TREES.indexOf(tree)<0) return false;
+    if(!state.names) state.names={'1':'','2':''};
+    state.names[tree]=String(text==null?'':text);
+    return true;
+  }
+
   function formatMoney(n){
     if(n==null||!isFinite(n)) return '—';
     return '$'+Number(n).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  }
+  function formatSignedMoney(n){
+    if(n==null||!isFinite(n)) return '—';
+    if(n===0) return '$0.00';
+    return (n<0?'-':'+')+formatMoney(Math.abs(n));
+  }
+  function capitalTone(n,trades){
+    if(!trades) return '';
+    return n<0?'neg':'pos';
   }
   function formatPrice(n){
     if(n==null||!isFinite(n)) return '—';
@@ -284,11 +302,11 @@
   var api={
     STORAGE_KEY:STORAGE_KEY,TREES:TREES,QUICK_QTY:QUICK_QTY,
     newState:newState,splitQty:splitQty,targets:targets,cost:cost,label:label,
-    formatET:formatET,formatDateET:formatDateET,lockedSize:lockedSize,kiteLeft:kiteLeft,blockLocked:blockLocked,
+    formatET:formatET,formatDateET:formatDateET,lockedSize:lockedSize,kiteLeft:kiteLeft,blockLocked:blockLocked,defaultKite:defaultKite,
     derive:derive,canAdd:canAdd,maxQtyAllowed:maxQtyAllowed,addEntry:addEntry,decide:decide,toggle:toggle,
-    setKiteRemaining:setKiteRemaining,setCurrentPrice:setCurrentPrice,kiteValue:kiteValue,setTime:setTime,parseTimeText:parseTimeText,undo:undo,load:load,save:save,
+    setKiteRemaining:setKiteRemaining,setCurrentPrice:setCurrentPrice,kiteValue:kiteValue,setTime:setTime,parseTimeText:parseTimeText,setName:setName,undo:undo,load:load,save:save,
     parsePrice:parsePrice,parseQty:parseQty,parseRemaining:parseRemaining,
-    formatMoney:formatMoney,formatPrice:formatPrice
+    formatMoney:formatMoney,formatSignedMoney:formatSignedMoney,capitalTone:capitalTone,formatPrice:formatPrice
   };
 
   /* ---------- UI ---------- */
@@ -308,7 +326,10 @@
     var d=derive(state);
     $('sumKites').textContent=d.activeKites;
     $('sumKitesSub').textContent=d.kiteQty+(d.kiteQty===1?' contract':' contracts');
-    $('sumCapital').textContent=formatMoney(d.lockedCapital);
+    var cap=$('sumCapital');
+    cap.textContent=formatSignedMoney(d.lockedCapital);
+    cap.classList.toggle('neg', d.trades>0 && d.lockedCapital<0);
+    cap.classList.toggle('pos', d.trades>0 && d.lockedCapital>=0);
     $('sumBlock').textContent=d.lockedSize==null?'Not set':d.lockedSize;
     $('sumTrades').textContent=d.trades+' / '+d.allowed;
     $('sumTradesSub').textContent='200% cap';
@@ -321,7 +342,7 @@
     if(!el) return;
     el.querySelector('[data-print-date]').textContent=formatDateET(new Date())+' · printed '+formatET(new Date());
     el.querySelector('[data-print-sum]').textContent=
-      'Active Kites '+d.activeKites+' ('+d.kiteQty+' contracts) · Locked Capital '+formatMoney(d.lockedCapital)+
+      'Active Kites '+d.activeKites+' ('+d.kiteQty+' contracts) · Locked Capital '+formatSignedMoney(d.lockedCapital)+
       ' · Locked Block '+(d.lockedSize==null?'Not set':d.lockedSize);
   }
 
@@ -376,7 +397,10 @@
     var h='';
     TREES.forEach(function(tree){
       var arr=state.trees[tree];
-      h+='<div class="tree" data-tree="'+tree+'"><div class="flow">';
+      var name=state.names&&state.names[tree]||'';
+      h+='<div class="tree" data-tree="'+tree+'">'+
+        '<input class="tname" type="text" data-name="'+tree+'" maxlength="80" placeholder="Trade name (e.g. Dec 1 670 Call)" value="'+esc(name)+'" aria-label="Trade name for Entry '+tree+'">'+
+        '<div class="flow">';
       arr.forEach(function(b,i){
         if(i>0) h+='<div class="conn"><span>if TP</span></div>';
         h+='<div class="stage">'+blockHtml(tree,i,b)+'</div>';
@@ -455,9 +479,15 @@
       var kvEl=inp.closest('.kite-row').querySelector('[data-kv]');
       var kv=kiteValue(getBlock(state,t,i));
       if(kvEl) kvEl.textContent=kv==null?'':formatMoney(kv);
+      persist(); renderSummary();
+    }
+    function onName(e){
+      var inp=e.target.closest('input[data-name]');
+      if(!inp) return;
+      setName(state,inp.getAttribute('data-name'),inp.value);
       persist();
     }
-    $('trees').addEventListener('input',function(e){ onKite(e); onCur(e); });
+    $('trees').addEventListener('input',function(e){ onKite(e); onCur(e); onName(e); });
     $('trees').addEventListener('keydown',function(e){
       if(e.key==='Enter'&&e.target.matches('input[data-ts]')){ e.preventDefault(); e.target.blur(); }
     });

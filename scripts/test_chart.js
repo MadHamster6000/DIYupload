@@ -13,8 +13,8 @@ const C = require(path.join(root, 'chart.js'));
 const eq = (a, b, m) => assert.strictEqual(a, b, m + ' (got ' + a + ', expected ' + b + ')');
 const T = (iso) => new Date(iso);
 
-// Split: 25% TP100, 25% TP300, 50% kite
-for (const [q, a, b, k] of [[4,1,1,2],[8,2,2,4],[16,4,4,8],[20,5,5,10],[1,1,0,0],[2,1,1,0]]) {
+// Split: 50% TP100, 25% TP300, 25% kite
+for (const [q, a, b, k] of [[4,2,1,1],[8,4,2,2],[16,8,4,4],[20,10,5,5],[1,0,0,1],[2,0,1,1]]) {
   const s = C.splitQty(q);
   eq(s.tp100, a, q + ' tp100'); eq(s.tp300, b, q + ' tp300'); eq(s.kite, k, q + ' kite');
   eq(s.tp100 + s.tp300 + s.kite, q, q + ' sums');
@@ -26,9 +26,9 @@ let r = C.addEntry(st, '1', '0.20', '16', T('2026-12-01T15:14:00Z'));
 assert.ok(r.ok);
 eq(r.info.cost, 320, 'cost 16 x 0.20 x 100');
 eq(r.info.targets.tp100, 0.4, 'tp100 price'); eq(r.info.targets.tp300, 0.8, 'tp300 price');
-eq(r.info.split.tp100, 4, 'tp100 qty'); eq(r.info.split.tp300, 4, 'tp300 qty'); eq(r.info.split.kite, 8, 'kite qty');
+eq(r.info.split.tp100, 8, 'tp100 qty 50%'); eq(r.info.split.tp300, 4, 'tp300 qty 25%'); eq(r.info.split.kite, 4, 'kite qty 25%');
 eq(C.derive(st).lockedSize, 16, 'block locked to first block');
-eq(C.derive(st).lockedCapital, 320, 'open entry locks full cost');
+eq(C.derive(st).lockedCapital, -320, 'open entry is -cost');
 eq(C.derive(st).trades, 1, 'one trade');
 assert.ok(!C.canAdd(st, '1'), 'no extra branch before TP');
 
@@ -44,24 +44,25 @@ eq(st.trees['1'][0].t.decision, '2026-12-01T15:30:00.000Z', 'TP100 timestamp');
 assert.ok(C.canAdd(st, '1'), 'TP100 unlocks extra branch');
 let d = C.derive(st);
 eq(d.kitesTriggered, 1, '1 TP100 hit = 1 kite'); eq(d.activeKites, 1, 'active kite');
-eq(d.kiteQty, 8, 'kite default remainder 50%');
+eq(d.kiteQty, 4, 'kite default 25% of 16');
 eq(d.allowed, 3, 'extra trade unlocked');
-// capital: kite 8 + unsold tp300 leg 4 = 12 contracts riding
-eq(d.lockedCapital, 240, 'capital after TP100 (kite + TP300 leg)');
+eq(d.lockedCapital, 0, 'capital after TP100 is 0');
 assert.ok(C.toggle(st, '1', 0, 'tp300', T('2026-12-01T15:45:00Z')));
 eq(st.trees['1'][0].t.tp300, '2026-12-01T15:45:00.000Z', 'TP300 timestamp');
-eq(C.derive(st).lockedCapital, 160, 'capital after TP300 = kite only (8 x 0.20 x 100)');
+eq(C.derive(st).lockedCapital, 320, 'capital after TP300 is +cost');
 assert.ok(C.toggle(st, '1', 0, 'kiteOk', T('2026-12-01T15:46:00Z')));
 eq(st.trees['1'][0].t.kite, '2026-12-01T15:46:00.000Z', 'Kite OK timestamp');
 
 // Editable kite remaining + locked capital
 assert.ok(C.setKiteRemaining(st, '1', 0, '3'));
-eq(C.derive(st).kiteQty, 3, 'kite remaining edited'); eq(C.derive(st).lockedCapital, 60, 'capital follows kite remaining');
+eq(C.derive(st).kiteQty, 3, 'kite remaining edited');
+eq(C.derive(st).lockedCapital, 320, 'without current price, capital stays +cost');
 assert.ok(!C.setKiteRemaining(st, '1', 0, '-2'), 'negative rejected');
 assert.ok(!C.setKiteRemaining(st, '1', 0, 'abc'), 'junk rejected');
 assert.ok(C.setKiteRemaining(st, '1', 0, '0'));
-eq(C.derive(st).activeKites, 0, 'kite remaining 0 = not active'); eq(C.derive(st).lockedCapital, 0, 'no capital at kite 0');
-C.setKiteRemaining(st, '1', 0, '8');
+eq(C.derive(st).activeKites, 0, 'kite remaining 0 = not active');
+eq(C.derive(st).lockedCapital, 320, 'TP300 +cost even at kite 0');
+C.setKiteRemaining(st, '1', 0, '4');
 
 // Block size lock clamps extras
 r = C.addEntry(st, '1', '0.30', '20', T('2026-12-01T16:00:00Z'));
@@ -71,13 +72,14 @@ r = C.addEntry(st, '2', '0.25', '8', T('2026-12-01T16:01:00Z'));
 assert.ok(r.ok && !r.clamped && r.qty === 8, 'smaller block allowed');
 eq(C.label('1', 1), '1B', 'extra label');
 
-// No TP ends branch, no extra generated, counts as trade, zero capital
+// No TP ends branch, no extra generated, counts as trade, stays -cost
 assert.ok(C.decide(st, '1', 1, 'notp', T('2026-12-01T16:10:00Z')));
 eq(st.trees['1'][1].t.decision, '2026-12-01T16:10:00.000Z', 'No TP timestamp');
 assert.ok(!C.canAdd(st, '1'), 'No TP: no extra branch');
 assert.ok(!C.toggle(st, '1', 1, 'tp300'), 'no TP300 on No TP branch');
 assert.ok(!C.decide(st, '1', 1, 'tp100'), 'cannot re-decide');
 eq(C.derive(st).trades, 3, 'trades counted');
+eq(C.derive(st).lockedCapital, -360, 'TP300 +320 + NoTP -480 + open -200');
 
 // Entry 2 independent
 let s2 = C.newState();
@@ -138,8 +140,9 @@ assert.ok(/isChart/.test(nav) && /setTab\('chart'\)/.test(nav) && /'Chart'/.test
   // current price + kite value
   eq(C.kiteValue(s.trees['1'][0]), null, 'no value without current price');
   assert.ok(C.setCurrentPrice(s, '1', 0, '0.20'));
-  eq(C.kiteValue(s.trees['1'][0]), 160, 'kite value = 8 x 0.20 x 100');
-  eq(C.derive(s).kiteValue, 160, 'derive kite value');
+  eq(C.kiteValue(s.trees['1'][0]), 80, 'kite value = 4 x 0.20 x 100');
+  eq(C.derive(s).kiteValue, 80, 'derive kite value');
+  eq(C.derive(s).lockedCapital, -240, 'TP100 (0)+80 kite plus open entry 2 (-320)');
   C.setKiteRemaining(s, '1', 0, '2');
   eq(C.kiteValue(s.trees['1'][0]), 40, 'kite value follows kite left');
   C.setKiteRemaining(s, '1', 0, '0');
@@ -184,7 +187,8 @@ assert.ok(/isChart/.test(nav) && /setTab\('chart'\)/.test(nav) && /'Chart'/.test
   const L = C.load(lst);
   const dl = C.derive(L);
   eq(dl.activeKites, 1, 'legacy state loads'); eq(C.kiteValue(L.trees['1'][0]), null, 'legacy has no kite value');
-  assert.ok(C.setCurrentPrice(L, '1', 0, '0.3')); eq(C.kiteValue(L.trees['1'][0]), 120, 'legacy block accepts price (4 x 0.3 x 100)');
+  assert.ok(C.setCurrentPrice(L, '1', 0, '0.3')); eq(C.kiteValue(L.trees['1'][0]), 60, 'legacy block accepts price (2 x 0.3 x 100)');
+  eq(C.derive(L).lockedCapital, 60, 'legacy TP100 (0) + kite est');
 }
 const ch2 = fs.readFileSync(path.join(root, 'chart.html'), 'utf8');
 const js2 = fs.readFileSync(path.join(root, 'chart.js'), 'utf8');
@@ -192,5 +196,71 @@ assert.ok(/data-action="side"/.test(js2) && /QQQ Call/.test(js2) && /QQQ Put/.te
 assert.ok(/side-badge/.test(js2) && /\.side-badge/.test(ch2) && /@media print[\s\S]*side-badge/.test(ch2), 'side badge on screen + print');
 assert.ok(/data-cur/.test(js2) && /inputmode="decimal" step="0\.01"/.test(js2) && /placeholder="Now \$"/.test(js2), 'current price input');
 assert.ok(/data-ts/.test(js2) && /input\.ts/.test(ch2) && /@media print[\s\S]*input\.ts/.test(ch2), 'editable timestamp inputs + plain print style');
+assert.ok(/data-name/.test(js2) && /Trade name \(e\.g\. Dec 1 670 Call\)/.test(js2), 'trade name input');
+assert.ok(/\.tname/.test(ch2) && /@media print[\s\S]*tname/.test(ch2), 'trade name print style');
+assert.ok(/chart\.js\?v=3/.test(ch2), 'cache-bust chart.js?v=3');
+assert.ok(/formatSignedMoney/.test(js2) && /\.tile\.cap \.v\.neg/.test(ch2), 'signed capital colors');
+
+// ---- Trade names + signed Locked Capital (0.2 × 8 path) ----
+{
+  let s = C.newState();
+  assert.ok(C.setName(s, '1', 'December first 670 call'));
+  eq(s.names['1'], 'December first 670 call', 'name stored');
+  eq(s.names['2'], '', 'name 2 empty');
+  C.setName(s, '2', 'Dec 1 665 Put');
+  const nm = {}; const nst = {getItem: k => nm[k] || null, setItem: (k, v) => { nm[k] = v; }};
+  C.save(nst, s);
+  const loaded = C.load(nst);
+  eq(loaded.names['1'], 'December first 670 call', 'name 1 persisted');
+  eq(loaded.names['2'], 'Dec 1 665 Put', 'name 2 persisted');
+  const fresh = C.newState();
+  eq((fresh.names['1']||'')+'|'+(fresh.names['2']||''), '|', 'new state / Reset Day clears names');
+  const legacyNames = C.load({getItem: () => JSON.stringify({v:1,seq:0,history:[],trees:{'1':[],'2':[]}})});
+  eq(legacyNames.names['1'], '', 'legacy state gets empty names');
+  assert.ok(!C.setName(s, '9', 'x'), 'invalid tree rejected');
+
+  // 0.2 × 8 = 160 path
+  C.addEntry(s, '1', '0.2', '8');
+  eq(C.cost(8, 0.2), 160, 'cost 0.2 × 8 × 100');
+  eq(C.derive(s).lockedCapital, -160, 'open entry -$160');
+  eq(C.formatSignedMoney(-160), '-$160.00', 'format -$160');
+  eq(C.capitalTone(-160, 1), 'neg', 'red when negative');
+  C.decide(s, '1', 0, 'tp100');
+  eq(C.kiteLeft(s.trees['1'][0]), 2, 'Kite left defaults to 2 for 8 contracts');
+  eq(C.defaultKite(8), 2, 'default kite 25%');
+  eq(C.derive(s).lockedCapital, 0, 'TP 100% OK → $0');
+  eq(C.formatSignedMoney(0), '$0.00', 'format $0');
+  eq(C.capitalTone(0, 1), 'pos', 'green $0 when trades exist');
+  eq(C.capitalTone(0, 0), '', 'muted $0 when no trades');
+  C.toggle(s, '1', 0, 'tp300');
+  eq(C.derive(s).lockedCapital, 160, 'TP 300% OK → +$160');
+  eq(C.formatSignedMoney(160), '+$160.00', 'format +$160');
+  eq(C.capitalTone(160, 1), 'pos', 'green when positive');
+  C.setCurrentPrice(s, '1', 0, '0.6');
+  eq(C.kiteValue(s.trees['1'][0]), 120, '2 × 0.6 × 100 = 120');
+  eq(C.derive(s).lockedCapital, 280, 'TP300 +160 + kite est 120 = +$280');
+  eq(C.formatSignedMoney(280), '+$280.00', 'format +$280');
+  C.toggle(s, '1', 0, 'tp300');
+  eq(C.derive(s).lockedCapital, 120, 'TP100 (0) + kite est +120');
+
+  // multi-block summing
+  let m = C.newState();
+  C.addEntry(m, '1', '0.2', '8');
+  C.addEntry(m, '2', '0.2', '8');
+  eq(C.derive(m).lockedCapital, -320, 'two open entries -$320');
+  C.decide(m, '1', 0, 'tp100');
+  eq(C.derive(m).lockedCapital, -160, 'TP100 (0) + open (-160)');
+  C.decide(m, '2', 0, 'notp');
+  eq(C.derive(m).lockedCapital, -160, 'No TP stays -cost');
+  C.toggle(m, '1', 0, 'tp300');
+  eq(C.derive(m).lockedCapital, 0, '+160 + NoTP -160 = 0');
+  C.setCurrentPrice(m, '1', 0, '0.6');
+  eq(C.derive(m).lockedCapital, 120, 'multi: +160 -160 + kite 120');
+
+  let n = C.newState();
+  C.addEntry(n, '1', '0.2', '8');
+  C.decide(n, '1', 0, 'notp');
+  eq(C.derive(n).lockedCapital, -160, 'No TP alone is -cost');
+}
 console.log('All chart add-on tests passed.');
 console.log('All chart tests passed.');
