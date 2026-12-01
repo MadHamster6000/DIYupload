@@ -196,30 +196,42 @@ assert.ok(/data-action="side"/.test(js2) && /QQQ Call/.test(js2) && /QQQ Put/.te
 assert.ok(/side-badge/.test(js2) && /\.side-badge/.test(ch2) && /@media print[\s\S]*side-badge/.test(ch2), 'side badge on screen + print');
 assert.ok(/data-cur/.test(js2) && /inputmode="decimal" step="0\.01"/.test(js2) && /placeholder="Now \$"/.test(js2), 'current price input');
 assert.ok(/data-ts/.test(js2) && /input\.ts/.test(ch2) && /@media print[\s\S]*input\.ts/.test(ch2), 'editable timestamp inputs + plain print style');
-assert.ok(/data-name/.test(js2) && /Trade name \(e\.g\. Dec 1 670 Call\)/.test(js2), 'trade name input');
+assert.ok(/data-bname/.test(js2) && /Trade name \(e\.g\. Dec 1 670 Call\)/.test(js2), 'trade name input');
 assert.ok(/\.tname/.test(ch2) && /@media print[\s\S]*tname/.test(ch2), 'trade name print style');
-assert.ok(/chart\.js\?v=3/.test(ch2), 'cache-bust chart.js?v=3');
+assert.ok(/chart\.js\?v=4/.test(ch2), 'cache-bust chart.js?v=4');
 assert.ok(/formatSignedMoney/.test(js2) && /\.tile\.cap \.v\.neg/.test(ch2), 'signed capital colors');
 
-// ---- Trade names + signed Locked Capital (0.2 × 8 path) ----
+// ---- Per-block names, P&L, undo, No TP price + signed Locked Capital (0.2 × 8 path) ----
 {
+  // Per-block trade names
   let s = C.newState();
-  assert.ok(C.setName(s, '1', 'December first 670 call'));
-  eq(s.names['1'], 'December first 670 call', 'name stored');
-  eq(s.names['2'], '', 'name 2 empty');
-  C.setName(s, '2', 'Dec 1 665 Put');
+  let added = C.addEntry(s, '1', '0.2', '8', null, 'call', 'December first 670 call');
+  assert.ok(added.ok);
+  eq(s.trees['1'][0].name, 'December first 670 call', 'name stored on block');
+  assert.ok(C.setBlockName(s, '1', 0, 'Dec 1 670 Call'));
+  eq(s.trees['1'][0].name, 'Dec 1 670 Call', 'block name edited');
+  assert.ok(!C.setBlockName(s, '1', 9, 'x'), 'invalid block rejected');
+  C.decide(s, '1', 0, 'tp100');
+  C.addEntry(s, '1', '0.25', '8', null, 'put', 'Dec 1 671 Put');
+  eq(s.trees['1'][1].name, 'Dec 1 671 Put', 'child block has its own name');
+  eq(s.trees['1'][0].name, 'Dec 1 670 Call', 'parent name unchanged');
   const nm = {}; const nst = {getItem: k => nm[k] || null, setItem: (k, v) => { nm[k] = v; }};
   C.save(nst, s);
   const loaded = C.load(nst);
-  eq(loaded.names['1'], 'December first 670 call', 'name 1 persisted');
-  eq(loaded.names['2'], 'Dec 1 665 Put', 'name 2 persisted');
+  eq(loaded.trees['1'][0].name, 'Dec 1 670 Call', 'block name 1 persisted');
+  eq(loaded.trees['1'][1].name, 'Dec 1 671 Put', 'block name 1B persisted');
   const fresh = C.newState();
-  eq((fresh.names['1']||'')+'|'+(fresh.names['2']||''), '|', 'new state / Reset Day clears names');
-  const legacyNames = C.load({getItem: () => JSON.stringify({v:1,seq:0,history:[],trees:{'1':[],'2':[]}})});
-  eq(legacyNames.names['1'], '', 'legacy state gets empty names');
-  assert.ok(!C.setName(s, '9', 'x'), 'invalid tree rejected');
+  eq((fresh.trees['1'].length), 0, 'Reset Day / new state has no blocks');
 
-  // 0.2 × 8 = 160 path
+  // Backward compat: tree-level names migrate onto first block
+  const legacyNames = C.load({getItem: () => JSON.stringify({
+    v:1, seq:1, history:[], names:{'1':'December first 670 call','2':''},
+    trees:{'1':[{n:1,qty:8,price:0.2,status:'open',tp300:false,kiteOk:false,kiteRemaining:null,t:{entry:'2026-12-01T15:14:00Z'}}],'2':[]}
+  })});
+  eq(legacyNames.trees['1'][0].name, 'December first 670 call', 'legacy tree name migrates to first block');
+
+  // 0.2 × 8 = 160 path (new state)
+  s = C.newState();
   C.addEntry(s, '1', '0.2', '8');
   eq(C.cost(8, 0.2), 160, 'cost 0.2 × 8 × 100');
   eq(C.derive(s).lockedCapital, -160, 'open entry -$160');
@@ -261,6 +273,105 @@ assert.ok(/formatSignedMoney/.test(js2) && /\.tile\.cap \.v\.neg/.test(ch2), 'si
   C.addEntry(n, '1', '0.2', '8');
   C.decide(n, '1', 0, 'notp');
   eq(C.derive(n).lockedCapital, -160, 'No TP alone is -cost');
+  eq(C.blockLocked(n.trees['1'][0]), -160, 'block P&L matches summary (blank temp)');
+  eq(C.noTpPnL(n.trees['1'][0]), -160, 'noTpPnL defaults to -cost');
+  assert.ok(C.setNoTpPrice(n, '1', 0, '0.10'));
+  eq(n.trees['1'][0].noTpPrice, 0.1, 'temp price stored');
+  eq(C.noTpPnL(n.trees['1'][0]), -80, '0.10 vs 0.20 × 8 × 100 = -80');
+  eq(C.blockLocked(n.trees['1'][0]), -80, 'block P&L uses temp price');
+  eq(C.derive(n).lockedCapital, -80, 'Locked Capital follows No TP temp price');
+  eq(C.formatSignedMoney(-80), '-$80.00', 'format -$80');
+  assert.ok(C.setNoTpPrice(n, '1', 0, '0.30'));
+  eq(C.blockLocked(n.trees['1'][0]), 80, 'temp above entry is profit');
+  assert.ok(C.setNoTpPrice(n, '1', 0, '0'));
+  eq(C.blockLocked(n.trees['1'][0]), -160, 'temp 0 = full loss');
+  assert.ok(C.setNoTpPrice(n, '1', 0, ''));
+  eq(n.trees['1'][0].noTpPrice, null, 'blank clears temp price');
+  eq(C.derive(n).lockedCapital, -160, 'cleared temp returns to -cost');
+  assert.ok(!C.setNoTpPrice(n, '1', 0, 'abc'), 'junk temp rejected');
+  assert.ok(!C.setNoTpPrice(n, '1', 0, '-1'), 'negative temp rejected');
+
+  // persist noTpPrice
+  const nmem = {}; const nstore = {getItem: k => nmem[k] || null, setItem: (k, v) => { nmem[k] = v; }};
+  C.setNoTpPrice(n, '1', 0, '0.10');
+  C.save(nstore, n);
+  eq(C.load(nstore).trees['1'][0].noTpPrice, 0.1, 'noTpPrice persisted');
+  eq(C.derive(C.load(nstore)).lockedCapital, -80, 'loaded No TP P&L is -80');
+
+  // Per-block P&L equals Locked Capital sum
+  let p = C.newState();
+  C.addEntry(p, '1', '0.2', '8'); // -160 open
+  eq(C.blockLocked(p.trees['1'][0]), -160, 'open block P&L -$160');
+  C.decide(p, '1', 0, 'tp100');
+  eq(C.blockLocked(p.trees['1'][0]), 0, 'TP100 block P&L $0');
+  C.setCurrentPrice(p, '1', 0, '0.6');
+  eq(C.blockLocked(p.trees['1'][0]), 120, 'TP100 + kite est +$120');
+  C.toggle(p, '1', 0, 'tp300');
+  eq(C.blockLocked(p.trees['1'][0]), 280, 'TP300 + kite est +$280');
+  C.addEntry(p, '2', '0.2', '8');
+  C.decide(p, '2', 0, 'notp');
+  C.setNoTpPrice(p, '2', 0, '0.10');
+  eq(C.blockLocked(p.trees['2'][0]), -80, 'entry 2 No TP P&L -$80');
+  eq(C.derive(p).lockedCapital, 200, 'summary = 280 + (-80)');
+  eq(C.derive(p).lockedCapital, C.blockLocked(p.trees['1'][0]) + C.blockLocked(p.trees['2'][0]), 'tile equals sum of block P&L');
+
+  // Per-block Undo
+  let u = C.newState();
+  C.addEntry(u, '1', '0.2', '8');
+  assert.ok(C.canUndoBlock(u, '1', 0), 'open block can undo');
+  assert.ok(C.undoBlock(u, '1', 0), 'undo open removes block');
+  eq(u.trees['1'].length, 0, 'block removed');
+  eq(C.derive(u).lockedSize, null, 'block size unlocks when last block removed');
+  assert.ok(C.undo(u), 'global undo restores removed block');
+  eq(u.trees['1'].length, 1, 'block restored');
+  eq(u.trees['1'][0].status, 'open', 'restored as open');
+
+  C.decide(u, '1', 0, 'notp');
+  C.setNoTpPrice(u, '1', 0, '0.10');
+  assert.ok(C.undoBlock(u, '1', 0), 'undo No TP reverts to open');
+  eq(u.trees['1'][0].status, 'open', 'No TP → open');
+  eq(u.trees['1'][0].noTpPrice, null, 'temp price cleared');
+  assert.ok(!u.trees['1'][0].t.decision, 'No TP timestamp cleared');
+
+  C.decide(u, '1', 0, 'tp100');
+  C.toggle(u, '1', 0, 'tp300');
+  C.toggle(u, '1', 0, 'kiteOk');
+  assert.ok(u.trees['1'][0].t.tp300, 'TP300 stamp present');
+  assert.ok(C.undoBlock(u, '1', 0), 'undo TP300');
+  eq(u.trees['1'][0].status, 'tp100', 'still TP100');
+  eq(u.trees['1'][0].tp300, false, 'TP300 cleared');
+  assert.ok(!u.trees['1'][0].t.tp300, 'TP300 timestamp cleared');
+  eq(u.trees['1'][0].kiteOk, true, 'Kite OK left intact');
+
+  assert.ok(C.undoBlock(u, '1', 0), 'undo TP100 to open (no children)');
+  eq(u.trees['1'][0].status, 'open', 'TP100 → open');
+  assert.ok(!u.trees['1'][0].t.decision, 'TP100 timestamp cleared');
+  eq(u.trees['1'][0].kiteOk, false, 'kite state cleared');
+  eq(u.trees['1'][0].curPrice, null, 'current price cleared');
+
+  // children protect parent TP100
+  C.decide(u, '1', 0, 'tp100');
+  C.addEntry(u, '1', '0.25', '8', null, 'call', 'Dec 1 671 Call');
+  eq(C.canUndoBlock(u, '1', 0), false, 'cannot undo TP100 parent with a child');
+  assert.ok(!C.undoBlock(u, '1', 0), 'parent TP100 undo rejected');
+  eq(u.trees['1'].length, 2, 'child remains');
+  C.toggle(u, '1', 0, 'tp300');
+  assert.ok(C.canUndoBlock(u, '1', 0), 'can undo TP300 even with child');
+  assert.ok(C.undoBlock(u, '1', 0), 'clears TP300, child stays');
+  eq(u.trees['1'][0].tp300, false, 'parent TP300 cleared');
+  eq(u.trees['1'].length, 2, 'child still there');
+  assert.ok(C.undoBlock(u, '1', 1), 'undo open child removes it');
+  eq(u.trees['1'].length, 1, 'child removed');
+  assert.ok(C.canUndoBlock(u, '1', 0), 'parent TP100 now undoable');
+
+  // Entry 2 independent of Entry 1 undo
+  C.addEntry(u, '2', '0.2', '8');
+  C.undoBlock(u, '1', 0);
+  eq(u.trees['1'][0].status, 'open', 'tree 1 undone');
+  eq(u.trees['2'].length, 1, 'tree 2 untouched');
 }
+
+assert.ok(/data-bname/.test(js2) && /undo-block/.test(js2) && /data-notp/.test(js2), 'per-block name, undo, No TP price hooks');
+assert.ok(/blk-undo/.test(ch2) && /blk-pnl/.test(ch2) && /@media print[\s\S]*blk-undo/.test(ch2), 'block undo hidden in print');
 console.log('All chart add-on tests passed.');
 console.log('All chart tests passed.');

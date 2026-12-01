@@ -66,6 +66,12 @@ h1 .draft{font-size:.62rem;font-weight:800;letter-spacing:.6px;text-transform:up
 #flash{background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.35);color:#f4d08a;border-radius:8px;padding:8px 12px;font-size:.88rem;margin:8px 0}
 .tree{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
 .tname{width:100%;margin:0 0 8px;padding:8px 10px;font-size:.92rem;font-weight:600}
+.blk .tname{margin:6px 0 4px;padding:6px 8px;font-size:.85rem}
+.blk-end{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.blk-pnl{font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap}
+.blk-pnl.pos{color:var(--green)}
+.blk-pnl.neg{color:var(--red)}
+.blk-undo{flex:0 0 auto;min-width:36px;min-height:32px;padding:4px 8px;margin:0 0 0 4px;font-size:.9rem;line-height:1}
 .flow{display:flex;flex-direction:column;align-items:stretch}
 .stage{min-width:0}
 .conn{display:flex;align-items:center;justify-content:center;height:30px;position:relative;color:var(--muted);font-size:.72rem}
@@ -135,7 +141,7 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
 @media print{
   @page{size:letter;margin:0.5in}
   html,body{background:#fff!important;color:#000!important}
-  header.top,.tabbar,.bar-btns,#flash,footer,.entry-btn,.acts,.entry-form,.hint{display:none!important}
+  header.top,.tabbar,.bar-btns,#flash,footer,.entry-btn,.acts,.entry-form,.hint,.blk-undo{display:none!important}
   main{padding:0!important;max-width:none!important}
   section.card{background:#fff!important;border:0!important;padding:0!important;margin:0!important}
   .print-head{display:block;border-bottom:2px solid #000;margin-bottom:8px;padding-bottom:6px}
@@ -145,8 +151,8 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
   h1 .draft{color:#000;border-color:#000}
   .sumbar{grid-template-columns:repeat(4,1fr);gap:6px;margin:6px 0}
   .tile,.tree,.blk{background:#fff!important;border:1px solid #444!important;color:#000!important;break-inside:avoid}
-  .tile .k,.tile .d,.tg,.stamp,.blk-cost,.conn,.conn span,.done .tg-in{color:#333!important;background:#fff!important}
-  .tile.big .v{font-size:16pt}.tile .v,.tile.kites .v,.tile.cap .v,.blk-main,.blk-id,.done,.term{color:#000!important}
+  .tile .k,.tile .d,.tg,.stamp,.blk-cost,.blk-pnl,.conn,.conn span,.done .tg-in{color:#333!important;background:#fff!important}
+  .tile.big .v{font-size:16pt}.tile .v,.tile.kites .v,.tile.cap .v,.blk-main,.blk-id,.blk-pnl,.blk-pnl.pos,.blk-pnl.neg,.done,.term{color:#000!important}
   .tree{margin-top:8px;padding:8px}
   .flow{flex-direction:row;align-items:flex-start}
   .stage{flex:1 1 0;max-width:none}
@@ -218,7 +224,7 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
 </section>
 </main>
 <footer>Apex Book · Chart (draft)</footer>
-<script src="chart.js?v=3"></script>
+<script src="chart.js?v=4"></script>
 <script src="apex-nav.js"></script>
 </body>
 </html>

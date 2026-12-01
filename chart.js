@@ -114,10 +114,16 @@
     return b.kiteRemaining==null?splitQty(b.qty).kite:b.kiteRemaining;
   }
 
-  /* Signed P&L: open/No TP = -cost, TP 100% = 0, TP 300% = +cost, plus kite market value when priced. */
+  function noTpPnL(b){
+    if(!b||b.status!=='notp') return 0;
+    if(b.noTpPrice==null) return -cost(b.qty,b.price);
+    return round2((b.noTpPrice-b.price)*b.qty*100);
+  }
+  /* Signed P&L: open = -cost; No TP = (temp-entry)*qty*100 or -cost; TP 100% = 0; TP 300% = +cost; plus kite est. */
   function blockLocked(b){
     var c=cost(b.qty,b.price), base=0;
-    if(b.status==='open'||b.status==='notp') base=-c;
+    if(b.status==='open') base=-c;
+    else if(b.status==='notp') base=noTpPnL(b);
     else if(b.status==='tp100') base=b.tp300?c:0;
     var kv=kiteValue(b);
     if(kv!=null) base=round2(base+kv);
@@ -174,7 +180,7 @@
     return l==null?MAX_QTY:l;
   }
 
-  function addEntry(state,tree,priceRaw,qtyRaw,now,side){
+  function addEntry(state,tree,priceRaw,qtyRaw,now,side,name){
     if(!canAdd(state,tree)) return {ok:false,error:'Branch not open'};
     var price=parsePrice(priceRaw);
     if(price==null) return {ok:false,error:'Enter entry price'};
@@ -184,9 +190,11 @@
     if(qty>max){ qty=max; clamped=true; }
     snapshot(state);
     state.seq+=1;
+    var nm=name==null?'':String(name).trim();
+    if(!nm && state.names && state.names[tree]){ nm=String(state.names[tree]).trim(); state.names[tree]=''; }
     state.trees[tree].push({
       n:state.seq, qty:qty, price:price, side:side==='put'?'put':'call', status:'open',
-      tp300:false, kiteOk:false, kiteRemaining:null, curPrice:null,
+      name:nm, tp300:false, kiteOk:false, kiteRemaining:null, curPrice:null, noTpPrice:null,
       t:{entry:stamp(now)}
     });
     return {ok:true,qty:qty,clamped:clamped,max:max,
@@ -237,6 +245,58 @@
     b.curPrice=n;
     return true;
   }
+  function setNoTpPrice(state,tree,idx,raw){
+    var b=getBlock(state,tree,idx);
+    if(!b||b.status!=='notp') return false;
+    if(raw==null||String(raw).trim()===''){ b.noTpPrice=null; return true; }
+    var n=Number(String(raw).trim());
+    if(!isFinite(n)||n<0) return false;
+    b.noTpPrice=n;
+    return true;
+  }
+  function setBlockName(state,tree,idx,text){
+    var b=getBlock(state,tree,idx);
+    if(!b) return false;
+    b.name=String(text==null?'':text);
+    return true;
+  }
+  function canUndoBlock(state,tree,idx){
+    var arr=state.trees[tree], b=arr&&arr[idx];
+    if(!b) return false;
+    if(b.status==='tp100' && !b.tp300 && idx<arr.length-1) return false;
+    return true;
+  }
+  function undoBlock(state,tree,idx){
+    var arr=state.trees[tree], b=arr&&arr[idx];
+    if(!b) return false;
+    if(b.status==='tp100' && b.tp300){
+      snapshot(state);
+      b.tp300=false;
+      if(b.t) delete b.t.tp300;
+      return true;
+    }
+    if(b.status==='tp100'){
+      if(idx<arr.length-1) return false;
+      snapshot(state);
+      b.status='open';
+      b.tp300=false; b.kiteOk=false; b.kiteRemaining=null; b.curPrice=null;
+      if(b.t){ delete b.t.decision; delete b.t.tp300; delete b.t.kite; }
+      return true;
+    }
+    if(b.status==='notp'){
+      snapshot(state);
+      b.status='open';
+      b.noTpPrice=null;
+      if(b.t) delete b.t.decision;
+      return true;
+    }
+    if(b.status==='open'){
+      snapshot(state);
+      arr.splice(idx,1);
+      return true;
+    }
+    return false;
+  }
   function kiteValue(b){
     if(!b||b.status!=='tp100'||b.curPrice==null) return null;
     var left=kiteLeft(b);
@@ -262,7 +322,13 @@
       if(!Array.isArray(s.history)) s.history=[];
       s.seq=s.seq||0;
       if(!s.names) s.names={'1':'','2':''};
-      TREES.forEach(function(t){ if(typeof s.names[t]!=='string') s.names[t]=''; });
+      TREES.forEach(function(t){
+        if(typeof s.names[t]!=='string') s.names[t]='';
+        if(s.names[t] && s.trees[t] && s.trees[t][0] && !s.trees[t][0].name){
+          s.trees[t][0].name=s.names[t];
+        }
+        (s.trees[t]||[]).forEach(function(b){ if(b && b.name==null) b.name=''; });
+      });
       return s;
     }catch(e){ return newState(); }
   }
@@ -274,6 +340,7 @@
     if(TREES.indexOf(tree)<0) return false;
     if(!state.names) state.names={'1':'','2':''};
     state.names[tree]=String(text==null?'':text);
+    if(state.trees[tree] && state.trees[tree][0]) state.trees[tree][0].name=state.names[tree];
     return true;
   }
 
@@ -302,9 +369,9 @@
   var api={
     STORAGE_KEY:STORAGE_KEY,TREES:TREES,QUICK_QTY:QUICK_QTY,
     newState:newState,splitQty:splitQty,targets:targets,cost:cost,label:label,
-    formatET:formatET,formatDateET:formatDateET,lockedSize:lockedSize,kiteLeft:kiteLeft,blockLocked:blockLocked,defaultKite:defaultKite,
+    formatET:formatET,formatDateET:formatDateET,lockedSize:lockedSize,kiteLeft:kiteLeft,blockLocked:blockLocked,noTpPnL:noTpPnL,defaultKite:defaultKite,
     derive:derive,canAdd:canAdd,maxQtyAllowed:maxQtyAllowed,addEntry:addEntry,decide:decide,toggle:toggle,
-    setKiteRemaining:setKiteRemaining,setCurrentPrice:setCurrentPrice,kiteValue:kiteValue,setTime:setTime,parseTimeText:parseTimeText,setName:setName,undo:undo,load:load,save:save,
+    setKiteRemaining:setKiteRemaining,setCurrentPrice:setCurrentPrice,setNoTpPrice:setNoTpPrice,kiteValue:kiteValue,setTime:setTime,parseTimeText:parseTimeText,setName:setName,setBlockName:setBlockName,undo:undo,undoBlock:undoBlock,canUndoBlock:canUndoBlock,load:load,save:save,
     parsePrice:parsePrice,parseQty:parseQty,parseRemaining:parseRemaining,
     formatMoney:formatMoney,formatSignedMoney:formatSignedMoney,capitalTone:capitalTone,formatPrice:formatPrice
   };
@@ -356,6 +423,7 @@
     }).join('');
     return '<form class="entry-form" data-form="'+tree+'" data-side="call" autocomplete="off">'+
       '<div class="ef-title">Entry '+esc(lab)+'</div>'+
+      '<input class="tname" name="tname" type="text" maxlength="80" placeholder="Trade name (e.g. Dec 1 670 Call)" aria-label="Trade name">'+
       '<div class="side-row" role="group" aria-label="QQQ side"><button type="button" class="on call" data-action="side" data-s="call">QQQ Call</button><button type="button" class="put" data-action="side" data-s="put">QQQ Put</button></div>'+
       '<label>Entry price<input name="price" type="text" inputmode="decimal" placeholder="0.20" aria-label="Entry price"></label>'+
       '<div class="hint">$0.01–$0.50 · no add below average</div>'+
@@ -369,9 +437,13 @@
 
   function blockHtml(tree,idx,b){
     var lab=label(tree,idx), sp=splitQty(b.qty), tg=targets(b.price);
+    var pnl=blockLocked(b), tone=pnl<0?'neg':'pos';
     var h='<div class="blk st-'+b.status+'">';
     h+='<div class="blk-top"><span class="blk-id">'+esc(lab)+'</span>'+(b.side?'<span class="side-badge '+b.side+'">QQQ '+b.side.toUpperCase()+'</span>':'')+'<span class="blk-main">'+b.qty+' × '+formatPrice(b.price)+'</span>'+
-       '<span class="blk-cost">'+formatMoney(cost(b.qty,b.price))+'</span></div>';
+       '<span class="blk-end"><span class="blk-pnl '+tone+'" data-pnl data-t="'+tree+'" data-i="'+idx+'">'+formatSignedMoney(pnl)+'</span>'+
+       (canUndoBlock(state,tree,idx)?'<button type="button" class="blk-undo" data-action="undo-block" data-t="'+tree+'" data-i="'+idx+'" title="Undo this block" aria-label="Undo this block">↩</button>':'')+
+       '</span></div>';
+    h+='<input class="tname" type="text" maxlength="80" data-bname data-t="'+tree+'" data-i="'+idx+'" placeholder="Trade name (e.g. Dec 1 670 Call)" value="'+esc(b.name||'')+'" aria-label="Trade name">';
     h+='<div class="stamp">In '+tstamp(b,'entry',tree,idx)+'</div>';
     if(b.status==='open'){
       h+='<div class="tg">TP 100% '+formatPrice(tg.tp100)+' ×'+sp.tp100+' · TP 300% '+formatPrice(tg.tp300)+' ×'+sp.tp300+' · Kite ×'+sp.kite+'</div>';
@@ -379,6 +451,7 @@
          '<button class="no" data-action="notp" data-t="'+tree+'" data-i="'+idx+'">No TP</button></div>';
     }else if(b.status==='notp'){
       h+='<div class="term">No TP</div><div class="stamp">'+tstamp(b,'decision',tree,idx)+'</div>';
+      h+='<div class="kite-row notp-row"><label class="kite-px">Now <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Now $" data-notp data-t="'+tree+'" data-i="'+idx+'" value="'+(b.noTpPrice==null?'':b.noTpPrice)+'" aria-label="Temporary price"></label></div>';
     }else{
       h+='<div class="done">✓ TP 100% <span class="tg-in">'+formatPrice(tg.tp100)+' ×'+sp.tp100+'</span> '+tstamp(b,'decision',tree,idx)+'</div>';
       h+='<div class="acts">'+
@@ -397,10 +470,7 @@
     var h='';
     TREES.forEach(function(tree){
       var arr=state.trees[tree];
-      var name=state.names&&state.names[tree]||'';
-      h+='<div class="tree" data-tree="'+tree+'">'+
-        '<input class="tname" type="text" data-name="'+tree+'" maxlength="80" placeholder="Trade name (e.g. Dec 1 670 Call)" value="'+esc(name)+'" aria-label="Trade name for Entry '+tree+'">'+
-        '<div class="flow">';
+      h+='<div class="tree" data-tree="'+tree+'"><div class="flow">';
       arr.forEach(function(b,i){
         if(i>0) h+='<div class="conn"><span>if TP</span></div>';
         h+='<div class="stage">'+blockHtml(tree,i,b)+'</div>';
@@ -441,6 +511,10 @@
         fm.querySelectorAll('[data-action="side"]').forEach(function(x){ x.classList.toggle('on',x===btn); });
         return;
       }
+      if(a==='undo-block'){
+        if(undoBlock(state,t,i)){ persist(); render(); }
+        return;
+      }
       if(a==='quick'){
         var f=btn.closest('form'); f.elements.qty.value=btn.getAttribute('data-q'); return;
       }
@@ -455,7 +529,7 @@
     $('trees').addEventListener('submit',function(e){
       e.preventDefault();
       var form=e.target, tree=form.getAttribute('data-form');
-      var r=addEntry(state,tree,form.elements.price.value,form.elements.qty.value,null,form.getAttribute('data-side'));
+      var r=addEntry(state,tree,form.elements.price.value,form.elements.qty.value,null,form.getAttribute('data-side'),form.elements.tname&&form.elements.tname.value);
       if(!r.ok){
         var el=form.querySelector('[data-err]'); el.textContent=r.error; return;
       }
@@ -467,27 +541,45 @@
     function onKite(e){
       var inp=e.target.closest('input[data-kite]');
       if(!inp) return;
-      var ok=setKiteRemaining(state,inp.getAttribute('data-t'),+inp.getAttribute('data-i'),inp.value);
+      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
+      var ok=setKiteRemaining(state,t,i,inp.value);
       if(!ok) return;
-      persist(); renderSummary();
+      paintPnL(t,i); persist(); renderSummary();
+    }
+    function paintPnL(tree,idx){
+      var b=getBlock(state,tree,idx); if(!b) return;
+      var el=document.querySelector('[data-pnl][data-t="'+tree+'"][data-i="'+idx+'"]');
+      if(!el) return;
+      var n=blockLocked(b);
+      el.textContent=formatSignedMoney(n);
+      el.classList.toggle('neg', n<0);
+      el.classList.toggle('pos', n>=0);
     }
     function onCur(e){
       var inp=e.target.closest('input[data-cur]');
       if(!inp) return;
       var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
       if(!setCurrentPrice(state,t,i,inp.value)) return;
-      var kvEl=inp.closest('.kite-row').querySelector('[data-kv]');
+      var row=inp.closest('.kite-row');
+      var kvEl=row&&row.querySelector('[data-kv]');
       var kv=kiteValue(getBlock(state,t,i));
       if(kvEl) kvEl.textContent=kv==null?'':formatMoney(kv);
-      persist(); renderSummary();
+      paintPnL(t,i); persist(); renderSummary();
+    }
+    function onNoTp(e){
+      var inp=e.target.closest('input[data-notp]');
+      if(!inp) return;
+      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
+      if(!setNoTpPrice(state,t,i,inp.value)) return;
+      paintPnL(t,i); persist(); renderSummary();
     }
     function onName(e){
-      var inp=e.target.closest('input[data-name]');
+      var inp=e.target.closest('input[data-bname]');
       if(!inp) return;
-      setName(state,inp.getAttribute('data-name'),inp.value);
+      setBlockName(state,inp.getAttribute('data-t'),+inp.getAttribute('data-i'),inp.value);
       persist();
     }
-    $('trees').addEventListener('input',function(e){ onKite(e); onCur(e); onName(e); });
+    $('trees').addEventListener('input',function(e){ onKite(e); onCur(e); onNoTp(e); onName(e); });
     $('trees').addEventListener('keydown',function(e){
       if(e.key==='Enter'&&e.target.matches('input[data-ts]')){ e.preventDefault(); e.target.blur(); }
     });
