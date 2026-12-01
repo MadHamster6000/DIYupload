@@ -5,6 +5,7 @@
   const isJournal=path.indexOf('journal')!==-1;
   const isRef=path.indexOf('reference')!==-1;
   const isCalc=path.indexOf('calculator')!==-1;
+  const isChart=path.indexOf('chart')!==-1;
   const current=document.getElementById('nav-current');
   const pills=[...document.querySelectorAll('#nav a')];
 
@@ -47,6 +48,7 @@
   if(isJournal) setTab('journal');
   else if(isRef) setTab('reference');
   else if(isCalc) setTab('calculator');
+  else if(isChart) setTab('chart');
   else setTab(location.hash==='#playbook'?'playbook':'brief');
 
   if(isIndex||isRef){
@@ -73,6 +75,12 @@
     pills.forEach(a=>{
       const href=a.getAttribute('href')||'';
       a.classList.toggle('active', href.indexOf('calculator')!==-1);
+    });
+  }else if(isChart){
+    if(current){ current.hidden=false; current.textContent='Chart'; }
+    pills.forEach(a=>{
+      const href=a.getAttribute('href')||'';
+      a.classList.toggle('active', href.indexOf('chart')!==-1);
     });
   }
 

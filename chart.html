@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0f0c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="site.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16.png">
+<link rel="icon" type="image/svg+xml" href="icons/icon.svg">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Apex Book">
+<meta name="application-name" content="Apex Book">
+<link rel="stylesheet" href="apex.css">
+<title>Chart — Apex Book</title>
+<meta name="description" content="Apex Book chart: Entry 1 and Entry 2 bracket flows with TP 100%, TP 300% and kite tracking (draft).">
+<style>
+:root{--bg:#0e0f0c;--panel:#121826;--panel2:#182032;--line:#263048;--text:#e6ebf5;--muted:#8a96ad;--accent:#4f8cff;--green:#22c55e;--red:#ef4444;--amber:#f59e0b;--purple:#a78bfa}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:70px}
+body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.5}
+header.top{position:sticky;top:0;z-index:50;background:rgba(14,15,12,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.top-inner{max-width:1200px;margin:0 auto;display:flex;align-items:center;gap:16px;padding:10px 16px;overflow-x:auto}
+.brand{font-weight:800;white-space:nowrap;letter-spacing:.3px}.brand span{color:var(--accent)}
+nav{display:flex;gap:6px}
+nav a{color:var(--muted);text-decoration:none;padding:7px 12px;border-radius:8px;white-space:nowrap;font-size:.92rem}
+nav a:hover,nav a.active{color:var(--text);background:var(--panel2)}
+main{max-width:1200px;margin:0 auto;padding:20px 16px 60px}
+section.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:28px}
+h1{font-size:1.6rem;margin:0 0 4px}h2{font-size:1.3rem;margin:0 0 4px}h3{font-size:1rem;margin:18px 0 8px;color:var(--muted);font-weight:600}
+.sub{color:var(--muted);margin:0 0 18px;font-size:.93rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+label{display:block;font-size:.8rem;color:var(--muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.4px}
+input,select{width:100%;padding:10px 12px;font-size:1rem;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:8px;font-variant-numeric:tabular-nums}
+input:focus,select:focus{outline:none;border-color:var(--accent)}
+.btns{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+button{padding:9px 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer;font-size:.9rem}
+button:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;margin:14px 0}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:12px}
+.stat .k{font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.stat .v{font-size:1.25rem;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .d{margin-top:4px;font-size:.82rem;color:var(--muted);line-height:1.35}
+.stat.tp .v{color:var(--green)}
+.note{background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.3);color:#f4d08a;padding:10px 12px;border-radius:8px;font-size:.88rem;margin-top:12px}
+footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
+
+h1 .draft{font-size:.62rem;font-weight:800;letter-spacing:.6px;text-transform:uppercase;color:var(--amber);border:1px solid rgba(245,158,11,.5);border-radius:999px;padding:2px 8px;vertical-align:middle;margin-left:8px}
+.sumbar{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:14px 0}
+.tile{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.tile .k{font-size:.7rem;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+.tile .v{font-size:1.15rem;font-weight:700;font-variant-numeric:tabular-nums}
+.tile .d{font-size:.78rem;color:var(--muted)}
+.tile.big .v{font-size:1.9rem;line-height:1.15}
+.tile.kites .v{color:var(--purple)}
+.tile.cap .v{color:var(--green)}
+.bar-btns{display:flex;gap:8px;margin:0 0 6px;flex-wrap:wrap}
+.bar-btns button{min-height:40px}
+#flash{background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.35);color:#f4d08a;border-radius:8px;padding:8px 12px;font-size:.88rem;margin:8px 0}
+.tree{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
+.flow{display:flex;flex-direction:column;align-items:stretch}
+.stage{min-width:0}
+.conn{display:flex;align-items:center;justify-content:center;height:30px;position:relative;color:var(--muted);font-size:.72rem}
+.conn::before{content:"";position:absolute;left:50%;top:0;bottom:0;border-left:2px solid var(--line)}
+.conn span{position:relative;background:var(--panel2);padding:0 6px}
+.entry-btn{width:100%;min-height:52px;font-size:1.05rem;font-weight:700;background:var(--accent);border-color:var(--accent);color:#fff}
+.entry-btn.extra{background:transparent;border:1px dashed var(--accent);color:var(--accent)}
+.blk{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.blk.st-tp100{border-color:rgba(34,197,94,.55)}
+.blk.st-notp{border-color:rgba(239,68,68,.5)}
+.blk-top{display:flex;align-items:baseline;gap:8px}
+.blk-id{font-weight:800;color:var(--accent);min-width:1.4em}
+.blk-main{font-weight:600;font-variant-numeric:tabular-nums}
+.blk-cost{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums}
+.tg{font-size:.78rem;color:var(--muted);margin-top:6px}
+.stamp{font-size:.72rem;color:var(--muted);min-height:1em}
+.ts{font-variant-numeric:tabular-nums}
+.acts{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.acts button{flex:1;min-height:44px;font-weight:600;min-width:120px}
+.acts button small{display:block;font-weight:400;font-size:.7rem;opacity:.8}
+.acts .ok{border-color:rgba(34,197,94,.6);color:#9be8b6}
+.acts .no{border-color:rgba(239,68,68,.55);color:#f5a3a3}
+.acts .on{background:var(--green);border-color:var(--green);color:#06210f}
+.term{margin-top:8px;color:#f5a3a3;font-weight:700}
+.done{margin-top:8px;color:var(--green);font-weight:700}
+.done .tg-in,.done .ts{font-weight:400;color:var(--muted);font-size:.8rem}
+.kite-left{display:flex;align-items:center;gap:8px;margin:8px 0 0;text-transform:none;font-size:.85rem;color:var(--purple)}
+.kite-left input{width:90px;padding:6px 8px}
+.entry-form{background:var(--panel);border:1px solid var(--accent);border-radius:10px;padding:12px}
+.ef-title{font-weight:800;margin-bottom:8px}
+.entry-form label{margin-bottom:2px}
+.entry-form input{margin-bottom:2px}
+.hint{font-size:.72rem;color:var(--muted);margin-bottom:8px}
+.qrow{display:flex;gap:8px;margin:6px 0 8px}
+.qrow button{flex:1;min-height:40px}
+.qrow button:disabled{opacity:.35}
+.err{color:#f5a3a3;font-size:.82rem;min-height:1em}
+.ef-btns{display:flex;gap:8px}
+.ef-btns button{flex:1;min-height:44px}
+.print-head{display:none}
+footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
+@media(min-width:761px){
+  .sumbar{grid-template-columns:1.3fr 1.3fr 1fr 1fr}
+  .flow{flex-direction:row;align-items:flex-start}
+  .stage{flex:1 1 0;max-width:300px}
+  .conn{width:46px;height:auto;align-self:stretch;min-height:60px;flex:0 0 46px}
+  .conn::before{left:0;right:0;top:50%;bottom:auto;border-left:0;border-top:2px solid var(--line)}
+}
+@media(max-width:760px){section.card{padding:16px}h1{font-size:1.3rem}}
+@media print{
+  @page{size:letter;margin:0.5in}
+  html,body{background:#fff!important;color:#000!important}
+  header.top,.tabbar,.bar-btns,#flash,footer,.entry-btn,.acts,.entry-form,.hint{display:none!important}
+  main{padding:0!important;max-width:none!important}
+  section.card{background:#fff!important;border:0!important;padding:0!important;margin:0!important}
+  .print-head{display:block;border-bottom:2px solid #000;margin-bottom:8px;padding-bottom:6px}
+  .print-head b{font-size:16pt}
+  .print-head div{font-size:10pt}
+  h1{font-size:14pt;color:#000}
+  h1 .draft{color:#000;border-color:#000}
+  .sumbar{grid-template-columns:repeat(4,1fr);gap:6px;margin:6px 0}
+  .tile,.tree,.blk{background:#fff!important;border:1px solid #444!important;color:#000!important;break-inside:avoid}
+  .tile .k,.tile .d,.tg,.stamp,.blk-cost,.conn,.conn span,.done .tg-in{color:#333!important;background:#fff!important}
+  .tile.big .v{font-size:16pt}.tile .v,.tile.kites .v,.tile.cap .v,.blk-main,.blk-id,.done,.term{color:#000!important}
+  .tree{margin-top:8px;padding:8px}
+  .flow{flex-direction:row;align-items:flex-start}
+  .stage{flex:1 1 0;max-width:none}
+  .conn{width:26px;flex:0 0 26px;height:auto;align-self:stretch;min-height:40px}
+  .conn::before{left:0;right:0;top:50%;bottom:auto;border-left:0;border-top:1px solid #000}
+  .kite-left{color:#000}
+  .kite-left input{border:0;background:none;color:#000;font-weight:700;width:auto;padding:0;appearance:none}
+  .blk-top,.tg,.stamp,.done,.term,.kite-left{font-size:9pt}
+}
+</style>
+</head>
+<body>
+<header class="top"><div class="top-inner">
+  <div class="brand-row">
+    <a class="brand" href="index.html">🐹 <span class="brand-pre">MadHamster&nbsp;</span><span>Apex Book</span></a>
+    <span class="nav-current" id="nav-current">Chart</span>
+  </div>
+  <div class="nav-wrap">
+  <nav id="nav" class="pills">
+    <a href="index.html" class="nav-primary">← Desk</a>
+    <a href="journal.html" class="nav-primary">📸 Trade Journal</a>
+    <a href="reference.html" class="nav-primary">📚 Reference</a>
+    <a href="calculator.html" class="nav-primary">🧮 Calculator</a>
+    <a href="chart.html" class="nav-primary active">🔀 Chart</a>
+  </nav>
+  </div>
+</div></header>
+<nav class="tabbar" aria-label="Primary">
+  <a href="index.html#morning-brief" data-tab="brief"><span class="tab-ic" aria-hidden="true">☀️</span><span>Brief</span></a>
+  <a href="journal.html" data-tab="journal"><span class="tab-ic" aria-hidden="true">📋</span><span>Journal</span></a>
+  <a href="index.html#playbook" data-tab="playbook"><span class="tab-ic" aria-hidden="true">🎯</span><span>Playbook</span></a>
+  <a href="reference.html" data-tab="reference"><span class="tab-ic" aria-hidden="true">📚</span><span>Reference</span></a>
+  <a href="calculator.html" data-tab="calculator" aria-label="Calculator"><span class="tab-ic" aria-hidden="true">🧮</span><span>Calc</span></a>
+  <a href="chart.html" data-tab="chart" aria-label="Chart"><span class="tab-ic" aria-hidden="true">🔀</span><span>Chart</span></a>
+</nav>
+
+<main>
+<section class="card" id="chart">
+  <div class="print-head" id="printHead">
+    <b>🐹 Apex Book — Chart</b>
+    <div data-print-date></div>
+    <div data-print-sum></div>
+  </div>
+  <h1>🔀 Chart <span class="draft">Draft</span></h1>
+  <div class="sumbar">
+    <div class="tile big kites"><div class="k">Active Kites</div><div class="v" id="sumKites">0</div><div class="d" id="sumKitesSub">0 contracts</div></div>
+    <div class="tile big cap"><div class="k">Locked Capital</div><div class="v" id="sumCapital">$0.00</div></div>
+    <div class="tile"><div class="k">Locked Block</div><div class="v" id="sumBlock">Not set</div></div>
+    <div class="tile"><div class="k">Trades</div><div class="v" id="sumTrades">0 / 2</div><div class="d" id="sumTradesSub">200% cap</div></div>
+  </div>
+  <div class="bar-btns">
+    <button type="button" id="undoBtn" disabled>↩ Undo</button>
+    <button type="button" id="printBtn">🖨️ Print</button>
+    <button type="button" id="resetBtn">Reset Day</button>
+  </div>
+  <div id="flash" hidden></div>
+  <div id="trees"></div>
+</section>
+</main>
+<footer>Apex Book · Chart (draft)</footer>
+<script src="chart.js"></script>
+<script src="apex-nav.js"></script>
+</body>
+</html>

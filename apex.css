@@ -114,6 +114,10 @@ body{max-width:100%;padding-left:var(--safe-left);padding-right:var(--safe-right
     .tabbar{padding:4px 2px calc(4px + var(--safe-bottom));gap:0}
     .tabbar a{font-size:.58rem;padding:4px 0}
   }
+  @media (max-width:360px){
+    .tabbar a{font-size:.54rem}
+    .tabbar a .tab-ic{font-size:.95rem}
+  }
 
   main{padding:12px 12px calc(80px + var(--safe-bottom));max-width:none}
   footer{padding:12px 12px calc(12px + var(--safe-bottom));font-size:.75rem}
