@@ -3,7 +3,7 @@
    Nothing new is stored: no CSV, no account data. Underlying QQQ price comes from public data/qqq/<day>.json 1m bars. */
 (function(root){
 const TP=()=>root.TradeParser, JR=()=>root.JournalReport;
-const LATE0=15*60+15, LATE1=15*60+30, AM0=9*60+30, AM1=11*60+30, CLOSE=16*60;
+const LATE0=15*60, LATE1=15*60+30, AM0=9*60+30, AM1=11*60+30, CLOSE=16*60;
 const etMin=ts=>{ const s=TP().fmtET(ts); return +s.slice(11,13)*60+ +s.slice(14,16); };
 const hhmm=ts=>TP().fmtET(ts).slice(11,16), dayOf=ts=>TP().fmtET(ts).slice(0,10);
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -52,8 +52,8 @@ function render(execs,preview){ const el=document.getElementById('sc-body'); if(
   const row=(k,a,b,fa,fb,cmp)=>{ const c=cmp&&sL.n&&sA.n?better(cmp[0],cmp[1],true):['','']; return '<tr><td style="text-align:left">'+k+'</td><td'+c[0]+'>'+fa+'</td><td'+c[1]+'>'+fb+'</td></tr>'; };
   let h=note+'<div class="btns" style="justify-content:flex-start;margin:0 0 10px"><label style="display:flex;gap:6px;align-items:center;margin:0;text-transform:none"><input type="checkbox" id="sc10" style="width:auto"'+(last10?' checked':'')+'> Last 10 trading days only</label><span class="muted">'+shown.length+' day'+(shown.length===1?'':'s')+' shown · '+days.length+' stored</span></div>';
   if(!rs.length){ el.innerHTML=h+'<p class="sub">No QQQ/SPY option trades saved yet. Load a Wealthsimple CSV above and click <b>Save executions</b>.</p>'; return; }
-  h+='<div class="sc-cards">'+card('⏱️ Late Scalp (entry 3:15–3:30 PM)',sL,lateBreaks,'Trades w/ rule breaks')+card('🎯 Morning Playbook (9:30–11:30)',sA,amBreaks,'Rules broken (day total)')+'</div>';
-  h+='<p class="sub" style="margin:8px 0">Outside both setups (11:30–3:15, 3:30–4:00 exit-only, or pre-9:30): <b>'+sO.n+'</b> trade'+(sO.n===1?'':'s')+', net '+money(sO.net)+', expectancy '+avg(sO.exp)+'.</p>';
+  h+='<div class="sc-cards">'+card('⏱️ Late Scalp (entry 3:00–3:30 PM)',sL,lateBreaks,'Trades w/ rule breaks')+card('🎯 Morning Playbook (9:30–11:30, QQQ-only)',sA,amBreaks,'Rules broken (day total)')+'</div>';
+  h+='<p class="sub" style="margin:8px 0">Outside both setups (11:30–3:00, 3:30–4:00 exit-only, or pre-9:30): <b>'+sO.n+'</b> trade'+(sO.n===1?'':'s')+', net '+money(sO.net)+', expectancy '+avg(sO.exp)+'.</p>';
   const mini=(t,s)=>'<div class="sc-card sc-mini"><h4 style="margin:0 0 6px">'+t+'</h4><div class="stats">'+[['Trades',s.n],['Win',pct(s.wr)],['Net',money(s.net)],['Avg',avg(s.avg)],['Expect.',avg(s.exp)]].map(x=>'<div class="stat"><div class="k">'+x[0]+'</div><div class="v">'+x[1]+'</div></div>').join('')+'</div></div>';
   const PBl=rs.filter(r=>r.pb), OTl=rs.filter(r=>!r.pb);
   h+='<h3>Passive bids <span class="muted" style="font-size:.8rem;font-weight:400">(entry fill under $0.30 per contract)</span></h3><div class="sc-cards sc-tags">'+mini('🪤 Possible passive bid',stat(PBl))+mini('Other trades',stat(OTl))+'</div>';
