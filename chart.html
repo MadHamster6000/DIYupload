@@ -106,6 +106,10 @@ input.ts:focus{outline:none;border-bottom:1px solid var(--accent);color:var(--te
 .kite-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:8px}
 .kite-row .kite-left{margin:0}
 .kite-row .kite-left input{width:64px}
+.split-row input,.exit-row input{width:72px}
+.split-note{font-size:.75rem;font-weight:600;color:var(--muted)}
+.exit-acts button{min-height:40px}
+.done.fin{color:var(--green)}
 .kite-px{display:flex;align-items:center;gap:6px;margin:0;text-transform:none;font-size:.85rem;color:var(--muted)}
 .kite-px input{width:84px;padding:6px 8px}
 .kv{font-weight:700;color:var(--green);font-variant-numeric:tabular-nums;font-size:.9rem}
@@ -144,7 +148,7 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
 @media print{
   @page{size:letter;margin:0.5in}
   html,body{background:#fff!important;color:#000!important}
-  header.top,.tabbar,.bar-btns,#flash,footer,.entry-btn,.acts,.entry-form,.hint,.blk-undo{display:none!important}
+  header.top,.tabbar,.bar-btns,#flash,footer,.entry-btn,.acts,.entry-form,.hint,.blk-undo,.exit-row{display:none!important}
   main{padding:0!important;max-width:none!important}
   section.card{background:#fff!important;border:0!important;padding:0!important;margin:0!important}
   .print-head{display:block;border-bottom:2px solid #000;margin-bottom:8px;padding-bottom:6px}

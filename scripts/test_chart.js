@@ -473,5 +473,196 @@ assert.ok(/No TP \/ SL/.test(js2) && /Now: '/.test(js2), 'No TP / SL button and 
   eq(u3.trees['1'].length, 0, 'removed');
   assert.ok(C.undo(u3), 'global undo restores');
 }
+
+// ---- Manual TP split override, runner exits (SL / sell remaining), finished ----
+{
+  const mk = (qty, price) => {
+    const s = C.newState();
+    C.addEntry(s, '1', price || '0.25', qty);
+    C.decide(s, '1', 0, 'tp100', T('2026-12-01T15:30:00Z'));
+    return s;
+  };
+  const blk = (s) => s.trees['1'][0];
+
+  // default stays 50/25/25 and P&L unchanged
+  let m = mk('8');
+  eq(C.effSplit(blk(m)).tp100, 4, 'preset tp100'); eq(C.effSplit(blk(m)).kite, 2, 'preset kite');
+  assert.ok(!C.hasSplitOverride(blk(m)), 'no override by default');
+  eq(C.blockLocked(blk(m)), 0, 'default capital 0 after TP100');
+  C.toggle(m, '1', 0, 'tp300');
+  eq(C.blockLocked(blk(m)), 200, 'default +cost after TP300');
+
+  // override: sold all 8 at TP100 -> kite 0, P&L = 8 x 0.50 x 100 - cost 200 = +200
+  m = mk('8');
+  let o = C.setSplitOverride(m, '1', 0, '8', '');
+  assert.ok(o.ok, 'override ok');
+  eq(C.effSplit(blk(m)).tp100, 8, 'all 8 sold at TP100'); eq(C.effSplit(blk(m)).tp300, 0, 'tp300 0'); eq(C.effSplit(blk(m)).kite, 0, 'kite 0');
+  eq(C.kiteLeft(blk(m)), 0, 'kite left follows override');
+  eq(C.derive(m).activeKites, 0, 'no active kite');
+  eq(C.derive(m).kiteQty, 0, 'no kite qty');
+  eq(C.blockLocked(blk(m)), 200, 'P&L = proceeds 400 - cost 200');
+  assert.ok(C.canAdd(m, '1'), 'still unlocks next entry');
+  eq(C.derive(m).allowed, 3, 'allowed unchanged');
+
+  // sold half at tp100 only (4), tp300 follows preset, kite remainder
+  m = mk('8');
+  C.setSplitOverride(m, '1', 0, '4', '');
+  eq(C.effSplit(blk(m)).tp300, 2, 'tp300 preset when unset'); eq(C.effSplit(blk(m)).kite, 2, 'kite remainder');
+  eq(C.blockLocked(blk(m)), 0, '4 x 0.5 = 200 = cost');
+  C.setSplitOverride(m, '1', 0, '3', '1');
+  eq(C.effSplit(blk(m)).kite, 4, 'kite = 8-3-1');
+  eq(C.blockLocked(blk(m)), -50, '3 x 0.5 x 100 = 150 - 200');
+  C.toggle(m, '1', 0, 'tp300');
+  eq(C.blockLocked(blk(m)), 50, '+ 1 x 1.00 x 100 at TP300');
+  C.setCurrentPrice(m, '1', 0, '0.80');
+  eq(C.blockLocked(blk(m)), 370, '+ kite 4 x 0.80 x 100 = 320');
+
+  // validation
+  m = mk('8');
+  assert.ok(!C.setSplitOverride(m, '1', 0, '-1', '').ok, 'negative rejected');
+  assert.ok(!C.setSplitOverride(m, '1', 0, '2.5', '').ok, 'decimal rejected');
+  assert.ok(!C.setSplitOverride(m, '1', 0, 'abc', '').ok, 'text rejected');
+  assert.ok(!C.setSplitOverride(m, '1', 0, '9', '').ok, 'more than qty rejected');
+  assert.ok(!C.setSplitOverride(m, '1', 0, '6', '3').ok, 'total over qty rejected');
+  assert.ok(C.setSplitOverride(m, '1', 0, '6', '2').ok, 'total == qty ok');
+  eq(C.effSplit(blk(m)).kite, 0, 'kite 0 when fully assigned');
+  assert.ok(!C.hasSplitOverride(mk('8').trees['1'][0]), 'untouched = preset');
+  assert.ok(C.setSplitOverride(m, '1', 0, '0', '0').ok, 'zeros ok');
+  eq(C.effSplit(blk(m)).kite, 8, 'zeros = everything is kite');
+  // clearing falls back to preset
+  assert.ok(C.setSplitOverride(m, '1', 0, '', '').ok, 'clear ok');
+  assert.ok(!C.hasSplitOverride(blk(m)), 'cleared');
+  eq(C.effSplit(blk(m)).tp100, 4, 'back to preset'); eq(C.blockLocked(blk(m)), 0, 'back to preset P&L');
+  // only on TP100 entries
+  const ms = C.newState(); C.addEntry(ms, '1', '0.25', '8');
+  assert.ok(!C.setSplitOverride(ms, '1', 0, '4', '').ok, 'not before TP100');
+  // override after SL'd portion uses working qty
+  const ms2 = C.newState(); C.addEntry(ms2, '1', '0.25', '8');
+  C.decide(ms2, '1', 0, 'notp'); C.setSlQty(ms2, '1', 0, '4'); C.setSlPrice(ms2, '1', 0, '0.10');
+  C.decide(ms2, '1', 0, 'tp100');
+  assert.ok(!C.setSplitOverride(ms2, '1', 0, '5', '').ok, 'limited to remaining 4');
+  assert.ok(C.setSplitOverride(ms2, '1', 0, '4', '').ok, 'all remaining 4');
+
+  // SL on the runner: partial then rest -> finished
+  m = mk('8');                 // kite 2
+  eq(C.kiteLeft(blk(m)), 2, 'kite 2');
+  assert.ok(!C.addExit(m, '1', 0, 'sl', '', '1').ok, 'price required');
+  assert.ok(!C.addExit(m, '1', 0, 'sl', '0.1', '3').ok, 'cannot exceed left');
+  assert.ok(!C.addExit(m, '1', 0, 'sl', '-1', '1').ok, 'negative price');
+  assert.ok(!C.addExit(m, '1', 0, 'sl', '0.1', '0').ok, 'zero qty');
+  let x = C.addExit(m, '1', 0, 'sl', '0.15', '1', T('2026-12-01T16:00:00Z'));
+  assert.ok(x.ok); eq(x.left, 1, '1 still left'); assert.ok(!x.finished, 'not finished');
+  eq(C.kiteLeft(blk(m)), 1, 'kite left 1'); eq(C.derive(m).kiteQty, 1, 'derive kiteQty 1');
+  eq(blk(m).done, false, 'not done');
+  eq(C.blockLocked(blk(m)), 15, 'P&L = 1 x 0.15 x 100');
+  eq(C.exitsOf(blk(m))[0].kind, 'sl', 'recorded as SL');
+  assert.ok(C.canAdd(m, '1'), 'chain still unlocked');
+  eq(blk(m).status, 'tp100', 'status unchanged (unlock logic intact)');
+  x = C.addExit(m, '1', 0, 'sell', '0.60', '', T('2026-12-01T16:30:00Z'));   // blank qty = all remaining
+  assert.ok(x.ok && x.finished, 'last one sold = finished');
+  eq(blk(m).done, true, 'trade marked finished'); eq(blk(m).t.done, '2026-12-01T16:30:00.000Z', 'finish stamp');
+  eq(C.kiteLeft(blk(m)), 0, 'none left'); eq(C.derive(m).activeKites, 0, 'no active kite');
+  eq(C.blockLocked(blk(m)), 75, '15 + 0.60 x 100');
+  assert.ok(!C.addExit(m, '1', 0, 'sell', '1', '1').ok, 'nothing left to sell');
+  assert.ok(C.canAdd(m, '1'), 'still unlocks next entry after finished');
+  eq(C.derive(m).tp100Hits, 1, 'TP100 hit still counted');
+  // Sell remaining partial: 1 of 2 -> 1 shown
+  m = mk('8');
+  x = C.addExit(m, '1', 0, 'sell', '0.80', '1');
+  eq(C.kiteLeft(blk(m)), 1, 'sell 1 of 2 -> 1 left'); eq(blk(m).done, false, 'not finished');
+  // editing Kite left after an exit shows what was typed
+  C.setKiteRemaining(m, '1', 0, '5'); eq(C.kiteLeft(blk(m)), 5, 'typed kite left is what is left now');
+  // exit + override combos
+  m = mk('8'); C.setSplitOverride(m, '1', 0, '4', '2'); C.addExit(m, '1', 0, 'sell', '1.00', '1');
+  eq(C.kiteLeft(blk(m)), 1, 'kite 2 - 1');
+  assert.ok(!C.setSplitOverride(m, '1', 0, '8', '').ok, 'cannot shrink kite below what was already sold');
+  assert.ok(!C.setSplitOverride(m, '1', 0, '6', '').ok, 'would leave kite 0, trade not finished -> rejected');
+  assert.ok(!C.setSplitOverride(m, '1', 0, '5', '').ok, 'kite 1 would already be fully sold -> rejected');
+  assert.ok(C.setSplitOverride(m, '1', 0, '4', '').ok, 'kite 2 > 1 sold ok');
+  eq(C.kiteLeft(blk(m)), 1, 'kite 2 - 1 exit');
+
+  // undo: global and per-block
+  m = mk('8'); C.addExit(m, '1', 0, 'sell', '0.80', '2');
+  eq(blk(m).done, true, 'finished');
+  assert.ok(C.canUndoBlock(m, '1', 0), 'can undo exit');
+  assert.ok(C.undoBlock(m, '1', 0), 'undo last exit');
+  eq(blk(m).done, false, 'no longer finished'); eq(C.kiteLeft(blk(m)), 2, 'kite restored'); eq(C.exitsOf(blk(m)).length, 0, 'exit removed');
+  C.addExit(m, '1', 0, 'sl', '0.1', '1');
+  assert.ok(C.undo(m), 'global undo'); eq(C.exitsOf(blk(m)).length, 0, 'global undo removes exit');
+  // reverting TP100 clears override/exits
+  m = mk('8'); C.setSplitOverride(m, '1', 0, '8', ''); assert.ok(C.undoBlock(m, '1', 0), 'back to open');
+  eq(blk(m).status, 'open', 'open'); eq(blk(m).split, null, 'override cleared');
+
+  // persistence round trip + old saved state (no split/exits/done fields)
+  m = mk('8'); C.setSplitOverride(m, '1', 0, '6', '1'); C.addExit(m, '1', 0, 'sl', '0.1', '1');
+  let store = {}; C.save({setItem: (k, v) => { store[k] = v; }}, m);
+  const back = C.load({getItem: (k) => store[k]});
+  eq(C.effSplit(back.trees['1'][0]).tp100, 6, 'override persisted'); eq(C.kiteLeft(back.trees['1'][0]), 0, 'exit persisted: kite 1 - 1');
+  eq(back.trees['1'][0].done, true, 'done persisted');
+  eq(C.blockLocked(back.trees['1'][0]), C.blockLocked(m.trees['1'][0]), 'P&L same after reload');
+  const oldSaved = {v:1, seq:1, history:[], names:{'1':'','2':''}, trees:{'1':[{n:1,qty:8,price:0.25,side:'call',status:'tp100',name:'',sl:false,slPrice:null,slQty:null,deadPrice:null,tp300:true,kiteOk:true,kiteRemaining:1,curPrice:0.9,noTpPrice:null,t:{entry:'2026-12-01T15:14:00Z',decision:'2026-12-01T15:30:00Z'}}],'2':[]}};
+  const lo = C.load({getItem: () => JSON.stringify(oldSaved)});
+  const ob = lo.trees['1'][0];
+  eq(ob.split, null, 'old state: no override'); eq(C.exitsOf(ob).length, 0, 'old state: no exits'); eq(ob.done, false, 'old state: not done');
+  eq(C.kiteLeft(ob), 1, 'old state kite left'); eq(C.blockLocked(ob), 290, 'old state P&L = 200 + 1 x 0.9 x 100');
+  eq(C.derive(lo).allowed, 3, 'old state allowed');
+  // blocks missing the new fields entirely (not via load) still work
+  delete ob.exits; delete ob.done; delete ob.split;
+  eq(C.kiteLeft(ob), 1, 'no fields: kite left'); assert.ok(C.addExit(lo, '1', 0, 'sell', '1', '1').ok, 'exit works on old block');
+  eq(lo.trees['1'][0].done, true, 'finished');
+}
+
+// ---- Rendering + click/change flow through the real UI code (stub DOM) ----
+{
+  const vm = require('vm');
+  const listeners = {};
+  const els = {};
+  const stubEl = (id) => els[id] || (els[id] = {id, innerHTML: '', textContent: '', hidden: false, disabled: false,
+    classList: {toggle() {}}, style: {}, addEventListener(t, f) { (listeners[id] = listeners[id] || {})[t] = f; },
+    querySelector() { return {textContent: ''}; }});
+  let store = {};
+  const sandbox = {
+    console, Intl, Date, JSON, Math, String, Number, isFinite, parseInt, setTimeout, clearTimeout,
+    localStorage: {getItem: (k) => store[k] || null, setItem: (k, v) => { store[k] = v; }},
+    addEventListener() {}, print() {}, confirm: () => true,
+    document: {readyState: 'complete', getElementById: stubEl, querySelector: () => null, addEventListener() {}}
+  };
+  sandbox.window = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'chart.js'), 'utf8'), sandbox);
+  const tc = els.trees;
+  assert.ok(tc && tc.innerHTML.includes('Entry 1'), 'initial render');
+  // seed state via storage then reload through the code path
+  const s = C.newState(); C.addEntry(s, '1', '0.25', '8'); C.decide(s, '1', 0, 'tp100');
+  store['apex-chart-state'] = JSON.stringify(s);
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'chart.js'), 'utf8'), sandbox);
+  let html = els.trees.innerHTML;
+  for (const needle of ['data-split100', 'data-split300', 'Preset 50/25/25', 'data-action="exit-sl"', 'data-action="exit-sell"', '>SL<', 'Sell remaining', 'data-expx', 'data-exqty', 'Kite · OK', 'TP 300% · OK'])
+    assert.ok(html.includes(needle), 'render has ' + needle);
+  // click "Sell remaining" with price 0.8, qty 1 via the click handler
+  const stage = {querySelector: (sel) => sel.includes('expx') ? {value: '0.8'} : {value: '1'}};
+  const mkBtn = (a) => ({getAttribute: (n) => ({'data-action': a, 'data-t': '1', 'data-i': '0'})[n], closest: (sel) => sel === '.stage' ? stage : null});
+  const click = (a) => listeners.trees.click({target: {closest: (sel) => sel.startsWith('button[data-action]') ? mkBtn(a) : null}});
+  click('exit-sell');
+  let saved = JSON.parse(store['apex-chart-state']).trees['1'][0];
+  eq(saved.exits.length, 1, 'click recorded exit'); eq(saved.exits[0].qty, 1, 'qty 1');
+  assert.ok(els.trees.innerHTML.includes('Sold 1 × $0.80'), 'exit line rendered');
+  assert.ok(!els.trees.innerHTML.includes('Finished'), 'not finished yet');
+  click('exit-sl');   // stage qty stub is still "1" -> sells the last one
+  saved = JSON.parse(store['apex-chart-state']).trees['1'][0];
+  eq(saved.done, true, 'finished through UI');
+  html = els.trees.innerHTML;
+  assert.ok(html.includes('✓ Finished'), 'finished badge'); assert.ok(!html.includes('data-action="exit-sell"'), 'exit buttons hidden when finished');
+  // manual split through change handler
+  const row = {querySelector: (sel) => sel.includes('100') ? {value: '8'} : {value: ''}};
+  const sin = {getAttribute: (n) => ({'data-t': '1', 'data-i': '0'})[n], closest: (sel) => sel.startsWith('input[data-split') ? sin : sel === '.split-row' ? row : null};
+  const s2 = C.newState(); C.addEntry(s2, '1', '0.25', '8'); C.decide(s2, '1', 0, 'tp100');
+  store['apex-chart-state'] = JSON.stringify(s2);
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'chart.js'), 'utf8'), sandbox);
+  listeners.trees.change({target: {closest: (sel) => sel.startsWith('input[data-split') ? sin : null}});
+  saved = JSON.parse(store['apex-chart-state']).trees['1'][0];
+  eq(saved.split.tp100, 8, 'manual split saved through UI');
+  assert.ok(els.trees.innerHTML.includes('Manual · kite 0'), 'manual note rendered');
+}
+
 console.log('All chart add-on tests passed.');
 console.log('All chart tests passed.');
