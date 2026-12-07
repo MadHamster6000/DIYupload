@@ -198,7 +198,7 @@ assert.ok(/data-cur/.test(js2) && /inputmode="decimal" step="0\.01"/.test(js2) &
 assert.ok(/data-ts/.test(js2) && /input\.ts/.test(ch2) && /@media print[\s\S]*input\.ts/.test(ch2), 'editable timestamp inputs + plain print style');
 assert.ok(/data-bname/.test(js2) && /Trade name \(e\.g\. Dec 1 670 Call\)/.test(js2), 'trade name input');
 assert.ok(/\.tname/.test(ch2) && /@media print[\s\S]*tname/.test(ch2), 'trade name print style');
-assert.ok(/chart\.js\?v=5/.test(ch2), 'cache-bust chart.js?v=5');
+assert.ok(/chart\.js\?v=6/.test(ch2), 'cache-bust chart.js?v=6');
 assert.ok(/formatSignedMoney/.test(js2) && /\.tile\.cap \.v\.neg/.test(ch2), 'signed capital colors');
 
 // ---- Per-block names, P&L, undo, No TP price + signed Locked Capital (0.2 × 8 path) ----
@@ -662,6 +662,119 @@ assert.ok(/No TP \/ SL/.test(js2) && /Now: '/.test(js2), 'No TP / SL button and 
   saved = JSON.parse(store['apex-chart-state']).trees['1'][0];
   eq(saved.split.tp100, 8, 'manual split saved through UI');
   assert.ok(els.trees.innerHTML.includes('Manual · kite 0'), 'manual note rendered');
+}
+
+// ---- Runner re-tap after SL/TP partial, strike call/put autocomplete ----
+{
+  const name = C.completeOptionName;
+  eq(name('670', 'call'), 'QQQ 670 call', 'bare strike + call');
+  eq(name('670.5', 'put'), 'QQQ 670.5 put', 'half strike + put');
+  eq(name('  670  ', 'call'), 'QQQ 670 call', 'trimmed strike');
+  eq(name('QQQ 670 call', 'call'), 'QQQ 670 call', 'already complete, no double');
+  eq(name('QQQ 670 call', 'put'), 'QQQ 670 put', 'swap call to put');
+  eq(name('QQQ 670 put', 'call'), 'QQQ 670 call', 'swap put to call');
+  eq(name('QQQ 670', 'put'), 'QQQ 670 put', 'QQQ + strike, no side word');
+  eq(name('670 call', 'put'), 'QQQ 670 put', 'strike + word, no QQQ');
+  eq(name('670c', 'call'), 'QQQ 670 call', '670c shorthand');
+  eq(name('QQQ 670 CALL', 'put'), 'QQQ 670 put', 'uppercase normalized');
+  eq(name('', 'call'), '', 'empty stays empty');
+  eq(name('Dec 1 670 Call', 'put'), 'Dec 1 670 put', 'swap word in free text, no double');
+  eq(name('my note', 'call'), 'my note', 'non-strike text left alone');
+
+  // 8 contracts, SL 4, 4 left as runner
+  let s = C.newState();
+  C.addEntry(s, '1', '0.20', '8');
+  C.decide(s, '1', 0, 'notp');
+  C.setSlPrice(s, '1', 0, '0.10');
+  C.setSlQty(s, '1', 0, '4');
+  eq(C.remQty(s.trees['1'][0]), 4, 'after first SL: 4 left');
+  eq(C.blockLocked(s.trees['1'][0]), -120, 'SL 4 @ 0.10 = -40 + rem -80');
+  assert.ok(!C.addExit(s, '1', 0, 'tp', '', '4').ok, 'exit price required on SL runner');
+  assert.ok(!C.setRunnerQty(s, '1', 0, 'abc').ok, 'junk runner qty rejected');
+  let arm = C.setRunnerQty(s, '1', 0, '4');
+  assert.ok(arm.ok && arm.qty === 4, 'arm default 4');
+  eq(s.trees['1'][0].runnerQty, 4, 'runnerQty stored');
+  arm = C.setRunnerQty(s, '1', 0, '99');
+  eq(arm.qty, 4, 'runner qty capped at N left');
+  arm = C.setRunnerQty(s, '1', 0, '');
+  eq(arm.qty, 4, 'blank Enter uses all left');
+  let x = C.addExit(s, '1', 0, 'tp', '0.40', '2', T('2026-12-01T16:00:00Z'));
+  assert.ok(x.ok && x.qty === 2 && x.left === 2 && !x.finished, 'TP 2 of 4 left');
+  eq(C.remQty(s.trees['1'][0]), 2, 'Now: 2 left after partial TP');
+  eq(s.trees['1'][0].exits[0].phase, 'runner', 'SL-state exit tagged runner');
+  eq(s.trees['1'][0].exits[0].kind, 'tp', 'kind tp');
+  eq(s.trees['1'][0].runnerQty, null, 'disarmed after exit');
+  eq(s.trees['1'][0].done, false, 'not finished yet');
+  // P&L: sl -40 + TP 2×0.40×100=80 + rem 2 locked -40 = 0
+  eq(C.blockLocked(s.trees['1'][0]), 0, 'partial runner TP counted in P&L');
+  assert.ok(!C.canAdd(s, '1'), 'runner TP does not unlock extra branch');
+
+  C.setRunnerQty(s, '1', 0, '2');
+  x = C.addExit(s, '1', 0, 'sl', '0.05', '', T('2026-12-01T16:10:00Z')); // blank qty = all left
+  assert.ok(x.ok && x.finished && x.left === 0, 'selling last runner finishes');
+  eq(s.trees['1'][0].done, true, 'done true');
+  eq(C.remQty(s.trees['1'][0]), 0, 'none left');
+  // sl -40 + TP 80 + SL 2×0.05×100=10 = +50
+  eq(C.blockLocked(s.trees['1'][0]), 50, 'finished runner P&L');
+  assert.ok(!C.addExit(s, '1', 0, 'sl', '0.1', '1').ok, 'nothing left after finish');
+
+  assert.ok(C.undoBlock(s, '1', 0), 'undo last runner SL');
+  eq(s.trees['1'][0].done, false, 'undo clears finished');
+  eq(C.remQty(s.trees['1'][0]), 2, '2 left restored');
+  assert.ok(C.undoBlock(s, '1', 0), 'undo runner TP');
+  eq(C.remQty(s.trees['1'][0]), 4, 'back to 4 left');
+  eq(C.exitsOf(s.trees['1'][0]).length, 0, 'runner exits cleared');
+  assert.ok(C.undoBlock(s, '1', 0), 'undo first SL back to open');
+  eq(s.trees['1'][0].status, 'open', 'open after undoing SL');
+
+  // After a TP 100% partial, remaining kite is still actionable (existing addExit path)
+  s = C.newState();
+  C.addEntry(s, '1', '0.20', '8');
+  C.decide(s, '1', 0, 'tp100');
+  eq(C.kiteLeft(s.trees['1'][0]), 2, 'kite 2 of 8');
+  x = C.addExit(s, '1', 0, 'sell', '0.80', '1');
+  assert.ok(x.ok && x.left === 1 && !x.finished, 'TP partial: 1 kite left');
+  x = C.addExit(s, '1', 0, 'sl', '0.10', '1');
+  assert.ok(x.ok && x.finished, 'selling last kite finishes');
+  eq(C.kiteLeft(s.trees['1'][0]), 0, 'kite 0');
+  assert.ok(C.undoBlock(s, '1', 0), 'undo last kite exit');
+  eq(C.kiteLeft(s.trees['1'][0]), 1, 'kite left actionable again');
+  eq(s.trees['1'][0].done, false, 'not finished after undo');
+
+  // Mixed: partial SL, then a runner TP, then TP 100% on the rest — kite exits must not eat runner exits
+  s = C.newState();
+  C.addEntry(s, '1', '0.20', '8');
+  C.decide(s, '1', 0, 'notp');
+  C.setSlQty(s, '1', 0, '4');
+  C.setSlPrice(s, '1', 0, '0.10');
+  C.addExit(s, '1', 0, 'tp', '0.40', '1');
+  eq(C.remQty(s.trees['1'][0]), 3, '3 left after runner TP 1');
+  assert.ok(C.decide(s, '1', 0, 'tp100'), 'TP100 on remaining 3');
+  eq(C.workingQty(s.trees['1'][0]), 3, 'working qty 3');
+  eq(C.kiteLeft(s.trees['1'][0]), 1, 'kite is 25% of 3, not reduced by runner exit');
+  x = C.addExit(s, '1', 0, 'sell', '1.00', '1');
+  assert.ok(x.ok && x.finished, 'kite exit finishes kite');
+  eq(C.kiteExitQty(s.trees['1'][0]), 1, 'one kite exit');
+  eq(C.runnerExitQty(s.trees['1'][0]), 1, 'runner exit preserved');
+  assert.ok(C.undoBlock(s, '1', 0), 'undo kite exit only');
+  eq(C.runnerExitQty(s.trees['1'][0]), 1, 'runner exit still there');
+  eq(C.kiteLeft(s.trees['1'][0]), 1, 'kite restored');
+  assert.ok(C.undoBlock(s, '1', 0), 'undo TP100 back to sl');
+  eq(s.trees['1'][0].status, 'sl', 'back to sl');
+  eq(C.remQty(s.trees['1'][0]), 3, 'runner exit kept after undoing TP100');
+
+  // Old saved states (no runnerQty / no phase) still load
+  const legacy = {v:1, seq:1, history:[], names:{'1':'','2':''}, trees:{'1':[{n:1,qty:8,price:0.20,side:'call',status:'sl',name:'',sl:true,slPrice:0.10,slQty:4,deadPrice:null,tp300:false,kiteOk:false,kiteRemaining:null,curPrice:null,noTpPrice:null,t:{entry:'2026-12-01T15:14:00Z',sl:'2026-12-01T15:20:00Z'}}],'2':[]}};
+  const L = C.load({getItem: () => JSON.stringify(legacy)});
+  eq(L.trees['1'][0].runnerQty, null, 'legacy runnerQty defaulted');
+  eq(C.remQty(L.trees['1'][0]), 4, 'legacy 4 left');
+  assert.ok(C.addExit(L, '1', 0, 'tp', '0.50', '4').ok && L.trees['1'][0].done, 'legacy SL block can finish via runner exit');
+
+  const js3 = fs.readFileSync(path.join(root, 'chart.js'), 'utf8');
+  const ch3 = fs.readFileSync(path.join(root, 'chart.html'), 'utf8');
+  assert.ok(/data-remqty/.test(js3) && /data-action="exit-tp"/.test(js3), 'rem qty input + TP button hooks');
+  assert.ok(/function completeOptionName/.test(js3) && /completeOptionName\(nm\.value/.test(js3), 'side button fills trade name');
+  assert.ok(/\.rem-tap/.test(ch3), 'rem-tap style');
 }
 
 console.log('All chart add-on tests passed.');
