@@ -1,4 +1,5 @@
-/* Apex Book chart: two entry bracket flows (Entry 1 / Entry 2) with TP 100% / TP 300% / Kite tracking. */
+/* Apex Book chart (model 2): one card per trade. Exits (TP / SL) are rows on the card, each with a qty and a price.
+   Presets (TP 100% = 50% of the entry at 2x, TP 300% = 25% at 4x) only quick-fill the exit row. Re-entries are opt-in. */
 (function(root){
   var STORAGE_KEY='apex-chart-state';
   var TREES=['1','2'];
@@ -6,7 +7,9 @@
   var MAX_QTY=9999;
   var HISTORY_MAX=30;
 
-  function newState(){ return {v:1, seq:0, trees:{'1':[],'2':[]}, names:{'1':'','2':''}, history:[]}; }
+  var MODEL=2;            /* v2 model: one card per trade, exits are rows */
+  var MAX_TRADES=6;       /* hard cap on total entries (2 + TP hits, never more than this) */
+  function newState(){ return {v:1, m:MODEL, seq:0, trees:{'1':[],'2':[]}, names:{'1':'','2':''}, history:[]}; }
 
   function round2(n){ return Math.round(n*100)/100; }
   function toNum(v){ var n=Number(String(v==null?'':v).trim()); return isFinite(n)?n:NaN; }
@@ -40,7 +43,6 @@
     var tp300=Math.min(Math.max(0,q-kite),quarter);
     return {tp100:q-kite-tp300,tp300:tp300,kite:kite};
   }
-  function defaultKite(qty){ return splitQty(qty).kite; }
 
   function targets(price){ return {tp100:price*2,tp300:price*4}; }
   function cost(qty,price){ return round2(qty*price*100); }
@@ -109,109 +111,56 @@
     return first?first.qty:null;
   }
 
-  function slQtyOf(b){
-    if(!b||!b.sl) return 0;
-    var n=b.slQty;
-    if(n==null||n==='') return 0;
-    n=Math.floor(Number(n));
-    if(!isFinite(n)||n<0) return 0;
-    return Math.min(b.qty,n);
-  }
-  function isRunnerExit(x){ return !!(x&&x.phase==='runner'); }
-  function runnerExitQty(b){ return exitsOf(b).reduce(function(n,x){ return n+(isRunnerExit(x)?(x.qty||0):0); },0); }
-  function kiteExitQty(b){ return exitsOf(b).reduce(function(n,x){ return n+(isRunnerExit(x)?0:(x.qty||0)); },0); }
-  function remQty(b){
-    if(!b) return 0;
-    if(!b.sl) return b.qty;
-    return Math.max(0,b.qty-slQtyOf(b)-runnerExitQty(b));
-  }
-  function workingQty(b){ return b&&b.sl?remQty(b): (b?b.qty:0); }
-
-  /* Manual TP split override: b.split={tp100:int|null,tp300:int|null} = contracts actually sold.
-     null/absent = use the 50/25/25 preset. Kite = whatever is left (so the three always add up). */
-  function effSplit(b){
-    var wq=workingQty(b), pre=splitQty(wq);
-    var o=b&&b.split;
-    if(!o||(o.tp100==null&&o.tp300==null)) return pre;
-    var a=o.tp100==null?null:Math.max(0,Math.min(wq,Math.floor(o.tp100)));
-    var c=o.tp300==null?null:Math.max(0,Math.min(wq,Math.floor(o.tp300)));
-    var t100=a!=null?a:Math.min(pre.tp100,wq-(c==null?0:c));
-    var t300=c!=null?Math.min(c,wq-t100):Math.min(pre.tp300,wq-t100);
-    return {tp100:t100,tp300:t300,kite:wq-t100-t300};
-  }
-  function hasSplitOverride(b){ return !!(b&&b.split&&(b.split.tp100!=null||b.split.tp300!=null)); }
-
-  /* Exits of the runner after TP 100%: [{kind:'sl'|'sell',qty,price,t}] */
+  /* ---------- exits & P&L (model 2) ---------- */
   function exitsOf(b){ return b&&Array.isArray(b.exits)?b.exits:[]; }
-  function exitQty(b){ return exitsOf(b).reduce(function(n,x){ return n+(x.qty||0); },0); }
+  function soldQty(b){ return exitsOf(b).reduce(function(n,x){ return n+(x.qty||0); },0); }
+  /* Contracts still open on the card ("N left"). A finished card has none. */
+  function leftQty(b){
+    if(!b||b.done) return 0;
+    return Math.max(0,b.qty-soldQty(b));
+  }
   function exitProceeds(b){ return round2(exitsOf(b).reduce(function(n,x){ return n+(x.qty||0)*(x.price||0)*100; },0)); }
+  function hasTp(b){ return !!(b&&(b.legacyTp||exitsOf(b).some(function(x){ return x.kind==='tp'; }))); }
+  function hasSl(b){ return exitsOf(b).some(function(x){ return x.kind==='sl'; }); }
+  function blockStatus(b){ return b.done?'done':hasTp(b)?'tp':hasSl(b)?'sl':'open'; }
 
-  function kiteLeft(b){
-    if(b.status!=='tp100') return 0;
-    var base=b.kiteRemaining==null?effSplit(b).kite:b.kiteRemaining;
-    return Math.max(0,base-kiteExitQty(b));
+  /* Optional "Now $" estimate for what is still open. */
+  function kiteValue(b){
+    if(!b||b.curPrice==null) return null;
+    var l=leftQty(b);
+    if(!(l>0)) return null;
+    return round2(l*b.curPrice*100);
   }
-
-  function slPnl(b){
-    var q=slQtyOf(b);
-    if(!q) return 0;
-    if(b.slPrice==null) return -cost(q,b.price);
-    return round2(q*(b.slPrice-b.price)*100);
-  }
-  function remPnl(b){
-    var r=workingQty(b);
-    if(b.status==='dead'){
-      var deadPnl=0;
-      if(r){
-        if(b.deadPrice==null) deadPnl=-cost(r,b.price);
-        else deadPnl=round2(r*(b.deadPrice-b.price)*100);
-      }
-      return round2(deadPnl+exitProceeds(b));
-    }
-    if(b.status==='tp100'){
-      var base;
-      if(hasSplitOverride(b)){
-        /* manual counts: actual proceeds at the TP targets minus the full cost */
-        var sp=effSplit(b), tg=targets(b.price);
-        base=round2(sp.tp100*tg.tp100*100+(b.tp300?sp.tp300*tg.tp300*100:0)-cost(r,b.price));
-      }else base=b.tp300?cost(r,b.price):0;
-      var kv=kiteValue(b);
-      if(kv!=null) base=round2(base+kv);
-      var ex=exitProceeds(b);
-      if(ex) base=round2(base+ex);
-      return base;
-    }
-    /* open or sl-open: remaining contracts still locked at cost, plus any runner-exit proceeds */
-    return round2((r?-cost(r,b.price):0)+exitProceeds(b));
-  }
-  /* Signed P&L = slPnl + remPnl (pure TP has slPnl = 0). */
+  /* Signed P&L of a card = everything sold - everything paid (+ optional estimate of what is left).
+     b.adj is only set by migration so old saved cards keep the exact number they showed before. */
   function blockLocked(b){
-    return round2(slPnl(b)+remPnl(b));
+    var base=exitProceeds(b)-cost(b.qty,b.price)+(+b.adj||0);
+    var kv=kiteValue(b);
+    if(kv!=null) base+=kv;
+    return round2(base);
   }
 
   function derive(state){
     var blocks=allBlocks(state);
-    var tp100Hits=0, activeKites=0, kiteQty=0, capital=0, kiteVal=0;
+    var tpHits=0, openCards=0, openQty=0, capital=0, est=0;
     blocks.forEach(function(x){
       var b=x.b;
       capital+=blockLocked(b);
-      if(b.status==='tp100'){
-        tp100Hits++;
-        var left=kiteLeft(b);
-        if(left>0){ activeKites++; kiteQty+=left; }
-        var kv=kiteValue(x.b); if(kv!=null) kiteVal+=kv;
-      }
+      if(hasTp(b)) tpHits++;
+      var l=leftQty(b);
+      if(l>0){ openCards++; openQty+=l; }
+      var kv=kiteValue(b); if(kv!=null) est+=kv;
     });
     return {
       lockedSize:lockedSize(state),
       trades:blocks.length,
-      allowed:2+tp100Hits,
-      tp100Hits:tp100Hits,
-      kitesTriggered:tp100Hits,
-      activeKites:activeKites,
-      kiteQty:kiteQty,
+      allowed:Math.min(MAX_TRADES,2+tpHits),
+      maxTrades:MAX_TRADES,
+      tpHits:tpHits,
+      openCards:openCards,
+      openQty:openQty,
       lockedCapital:round2(capital),
-      kiteValue:round2(kiteVal),
+      estValue:round2(est),
       lossCapPct:200
     };
   }
@@ -224,14 +173,23 @@
     if(!state.history.length) return false;
     var s=JSON.parse(state.history.pop());
     state.seq=s.seq; state.trees=s.trees;
+    migrateTrees(state);
     return true;
   }
 
+  /* An empty tree can always take its first entry. A re-entry is opt-in and needs: the last card in that tree
+     has taken a TP, and total entries are below 2 + TP hits (hard cap MAX_TRADES). */
   function canAdd(state,tree){
     if(TREES.indexOf(tree)<0) return false;
+    var arr=state.trees[tree], d=derive(state);
+    if(!arr.length) return d.trades<MAX_TRADES;
+    if(!hasTp(arr[arr.length-1])) return false;
+    return d.trades<d.allowed;
+  }
+  function reentryBlocked(state,tree){
     var arr=state.trees[tree];
-    if(!arr.length) return true;
-    return arr[arr.length-1].status==='tp100';
+    if(!arr||!arr.length||!hasTp(arr[arr.length-1])) return false;
+    return !canAdd(state,tree);
   }
 
   function maxQtyAllowed(state){
@@ -252,10 +210,8 @@
     var nm=name==null?'':String(name).trim();
     if(!nm && state.names && state.names[tree]){ nm=String(state.names[tree]).trim(); state.names[tree]=''; }
     state.trees[tree].push({
-      n:state.seq, qty:qty, price:price, side:side==='put'?'put':'call', status:'open',
-      name:nm, sl:false, slPrice:null, slQty:null, deadPrice:null,
-      tp300:false, kiteOk:false, kiteRemaining:null, curPrice:null, noTpPrice:null,
-      split:null, exits:[], done:false, runnerQty:null,
+      n:state.seq, m:MODEL, qty:qty, price:price, side:side==='put'?'put':'call',
+      name:nm, exits:[], done:false, curPrice:null, legacyTp:false, adj:0,
       t:{entry:stamp(now)}
     });
     return {ok:true,qty:qty,clamped:clamped,max:max,
@@ -267,134 +223,43 @@
     return arr&&arr[idx]?arr[idx]:null;
   }
 
-  function decide(state,tree,idx,choice,now){
-    var b=getBlock(state,tree,idx);
-    if(!b) return false;
-    if(choice==='notp'||choice==='sl'){
-      if(b.status!=='open') return false;
-      snapshot(state);
-      b.status='sl'; b.sl=true;
-      if(b.slPrice===undefined) b.slPrice=null;
-      if(b.slQty===undefined) b.slQty=null;
-      b.t.sl=stamp(now);
-      return true;
-    }
-    if(choice==='tp100'){
-      if(b.status!=='open'&&b.status!=='sl') return false;
-      if(b.status==='sl'&&remQty(b)<=0) return false;
-      snapshot(state);
-      b.status='tp100';
-      b.t.decision=stamp(now);
-      return true;
-    }
-    if(choice==='dead'){
-      if(b.status!=='sl'||remQty(b)<=0) return false;
-      snapshot(state);
-      b.status='dead';
-      if(b.deadPrice===undefined) b.deadPrice=null;
-      b.t.dead=stamp(now);
-      return true;
-    }
-    return false;
+  /* One-tap presets: they only FILL the exit row. TP 100% = 50% of the entry at 2x, TP 300% = 25% at 4x.
+     Qty is capped at what is left. */
+  function presetFor(b,name){
+    var sp=splitQty(b.qty), tg=targets(b.price), left=leftQty(b);
+    var nm=name==='tp300'?'tp300':'tp100';
+    var q=Math.min(left,Math.max(1,nm==='tp300'?sp.tp300:sp.tp100));
+    return {name:nm,qty:left>0?q:0,price:+(nm==='tp300'?tg.tp300:tg.tp100).toFixed(4)};
   }
 
-  function toggle(state,tree,idx,what,now){
+  /* Sell some/all of what is left: kind 'tp' or 'sl' (the old 'sell' means tp). Qty blank = all left,
+     bigger than left = capped at left. Selling the last contract finishes the card. */
+  function addExit(state,tree,idx,kind,priceRaw,qtyRaw,now,preset){
     var b=getBlock(state,tree,idx);
-    if(!b||b.status!=='tp100') return false;
-    if(what!=='tp300'&&what!=='kiteOk') return false;
-    snapshot(state);
-    b[what]=!b[what];
-    var key=what==='tp300'?'tp300':'kite';
-    if(b[what]) b.t[key]=stamp(now); else delete b.t[key];
-    return true;
-  }
-
-  function setKiteRemaining(state,tree,idx,raw){
-    var b=getBlock(state,tree,idx);
-    if(!b||b.status!=='tp100') return false;
-    var n=parseRemaining(raw);
-    if(n==null) return false;
-    b.kiteRemaining=n+kiteExitQty(b);   /* typed value = contracts left now */
-    return true;
-  }
-
-  /* Manual TP split: contracts actually sold at TP 100% / TP 300%. Blank = preset. */
-  function setSplitOverride(state,tree,idx,raw100,raw300){
-    var b=getBlock(state,tree,idx);
-    if(!b||b.status!=='tp100') return {ok:false,error:'Not a TP 100% entry'};
-    function one(raw){
-      var t=String(raw==null?'':raw).trim();
-      if(t==='') return {v:null};
-      if(!/^\d{1,4}$/.test(t)) return {err:'Use whole numbers, 0 or more'};
-      return {v:parseInt(t,10)};
-    }
-    var a=one(raw100), c=one(raw300);
-    if(a.err||c.err) return {ok:false,error:a.err||c.err};
-    var wq=workingQty(b);
-    if(a.v!=null&&a.v>wq) return {ok:false,error:'Only '+wq+' contracts in this entry'};
-    if(c.v!=null&&c.v>wq) return {ok:false,error:'Only '+wq+' contracts in this entry'};
-    if((a.v||0)+(c.v||0)>wq) return {ok:false,error:'TP 100% + TP 300% can\u2019t be more than '+wq+' contracts'};
-    var old=b.split, prev=b.kiteRemaining;
-    b.split=(a.v==null&&c.v==null)?null:{tp100:a.v,tp300:c.v};
-    var sp=effSplit(b);
-    if(sp.tp100+sp.tp300>wq||(kiteExitQty(b)>0&&sp.kite<=kiteExitQty(b))){
-      b.split=old;
-      return {ok:false,error:'Runner already sold '+kiteExitQty(b)+' \u2013 leaves too few runner contracts for that split'};
-    }
-    b.kiteRemaining=null;   /* kite follows the new numbers */
-    return {ok:true,split:sp,override:hasSplitOverride(b)};
-  }
-
-  /* Sell some/all of the remaining contracts. After TP 100% this is the kite
-     (kinds sl/sell). After a partial first SL, this is the runner still in
-     status sl (kinds sl/tp/sell). Selling the last contract marks the trade finished. */
-  function addExit(state,tree,idx,kind,priceRaw,qtyRaw,now){
-    var b=getBlock(state,tree,idx);
-    var onKite=!!(b&&b.status==='tp100');
-    var onRunner=!!(b&&b.status==='sl');
-    if(!b||(!onKite&&!onRunner)) return {ok:false,error:b&&b.status==='sl'?'Nothing left to sell':'Mark TP 100% first'};
-    if(kind!=='sl'&&kind!=='sell'&&kind!=='tp') return {ok:false,error:'Unknown exit'};
-    var left=onKite?kiteLeft(b):remQty(b);
+    if(!b) return {ok:false,error:'No such entry'};
+    if(kind==='sell') kind='tp';
+    if(kind!=='tp'&&kind!=='sl') return {ok:false,error:'Unknown exit'};
+    var left=leftQty(b);
     if(b.done||left<=0) return {ok:false,error:'Nothing left to sell'};
     var pt=String(priceRaw==null?'':priceRaw).trim();
     var price=pt===''?NaN:Number(pt);
-    var kindLabel=kind==='sl'?'SL':(kind==='tp'?'TP':'sell');
-    if(!isFinite(price)||price<0) return {ok:false,error:'Enter the '+kindLabel+' price'};
+    if(!isFinite(price)||price<0) return {ok:false,error:'Enter the '+(kind==='sl'?'SL':'TP')+' price'};
     var qt=String(qtyRaw==null?'':qtyRaw).trim();
-    var qty;
+    var qty, capped=false;
     if(qt==='') qty=left;
     else{
       qty=parseQty(qt);
       if(qty==null) return {ok:false,error:'Enter contracts (1\u20139999)'};
     }
-    if(qty>left) return {ok:false,error:'Only '+left+' left'};
+    if(qty>left){ qty=left; capped=true; }
     snapshot(state);
     if(!Array.isArray(b.exits)) b.exits=[];
-    var rec={kind:kind,qty:qty,price:price,t:stamp(now)};
-    if(onRunner) rec.phase='runner';
-    b.exits.push(rec);
-    b.runnerQty=null;
-    var rest=onKite?kiteLeft(b):remQty(b);
+    var row={kind:kind,qty:qty,price:price,t:stamp(now)};
+    if(preset==='tp100'||preset==='tp300') row.preset=preset;
+    b.exits.push(row);
+    var rest=leftQty(b);
     if(rest<=0){ b.done=true; if(b.t) b.t.done=stamp(now); }
-    return {ok:true,qty:qty,left:rest,finished:rest<=0,proceeds:round2(qty*price*100)};
-  }
-
-  /* Arm the leftover runner after a partial SL: typed qty (default = all left, capped at left). */
-  function setRunnerQty(state,tree,idx,raw){
-    var b=getBlock(state,tree,idx);
-    if(!b||b.status!=='sl'||b.done) return {ok:false,error:'No runner left'};
-    var left=remQty(b);
-    if(left<=0) return {ok:false,error:'Nothing left'};
-    var t=String(raw==null?'':raw).trim();
-    var qty;
-    if(t==='') qty=left;
-    else{
-      qty=parseQty(t);
-      if(qty==null) return {ok:false,error:'Enter contracts (1\u20139999)'};
-    }
-    if(qty>left) qty=left;
-    b.runnerQty=qty;
-    return {ok:true,qty:qty,left:left};
+    return {ok:true,kind:kind,qty:qty,left:rest,finished:rest<=0,capped:capped,proceeds:round2(qty*price*100)};
   }
 
   /* If the trade-name field is a strike (or QQQ + strike + optional call/put),
@@ -411,44 +276,11 @@
 
   function setCurrentPrice(state,tree,idx,raw){
     var b=getBlock(state,tree,idx);
-    if(!b||b.status!=='tp100') return false;
+    if(!b) return false;
     if(raw==null||String(raw).trim()===''){ b.curPrice=null; return true; }
     var n=parsePrice(raw);
     if(n==null) return false;
     b.curPrice=n;
-    return true;
-  }
-  function setSlPrice(state,tree,idx,raw){
-    var b=getBlock(state,tree,idx);
-    if(!b||!b.sl) return false;
-    if(raw==null||String(raw).trim()===''){ b.slPrice=null; return true; }
-    var n=Number(String(raw).trim());
-    if(!isFinite(n)||n<0) return false;
-    b.slPrice=n;
-    return true;
-  }
-  function setSlQty(state,tree,idx,raw){
-    var b=getBlock(state,tree,idx);
-    if(!b||!b.sl) return false;
-    if(raw==null||String(raw).trim()===''){ b.slQty=null; return true; }
-    if(!/^\d{1,4}$/.test(String(raw).trim()) && String(raw).trim()!=='0'){
-      var n0=Number(String(raw).trim());
-      if(!isFinite(n0)||n0<0) return false;
-      b.slQty=Math.min(b.qty,Math.floor(n0));
-      return true;
-    }
-    var n=parseInt(String(raw).trim(),10);
-    if(!isFinite(n)||n<0) return false;
-    b.slQty=Math.min(b.qty,n);
-    return true;
-  }
-  function setDeadPrice(state,tree,idx,raw){
-    var b=getBlock(state,tree,idx);
-    if(!b||b.status!=='dead') return false;
-    if(raw==null||String(raw).trim()===''){ b.deadPrice=null; return true; }
-    var n=Number(String(raw).trim());
-    if(!isFinite(n)||n<0) return false;
-    b.deadPrice=n;
     return true;
   }
   function setBlockName(state,tree,idx,text){
@@ -457,82 +289,147 @@
     b.name=String(text==null?'':text);
     return true;
   }
+
+  /* Undo on a card: the last exit row goes first; an untouched last card is removed. */
   function canUndoBlock(state,tree,idx){
     var arr=state.trees[tree], b=arr&&arr[idx];
     if(!b) return false;
-    if(b.status==='tp100' && exitsOf(b).length) return true;
-    if(b.status==='tp100' && !b.tp300 && idx<arr.length-1) return false;
-    return true;
-  }
-  function undoBlock(state,tree,idx){
-    var arr=state.trees[tree], b=arr&&arr[idx];
-    if(!b) return false;
-    if(b.status==='dead'){
-      snapshot(state);
-      b.status='sl';
-      b.deadPrice=null;
-      if(b.t) delete b.t.dead;
+    var ex=exitsOf(b);
+    if(ex.length){
+      if(idx<arr.length-1){
+        var keepsTp=!!b.legacyTp||ex.slice(0,-1).some(function(x){ return x.kind==='tp'; });
+        if(!keepsTp) return false;     /* a re-entry hangs off this TP */
+      }
       return true;
     }
-    if(b.status==='tp100' && kiteExitQty(b)>0){
-      snapshot(state);
-      for(var i=b.exits.length-1;i>=0;i--){
-        if(!isRunnerExit(b.exits[i])){ b.exits.splice(i,1); break; }
-      }
+    return idx===arr.length-1;
+  }
+  function undoBlock(state,tree,idx){
+    if(!canUndoBlock(state,tree,idx)) return false;
+    var arr=state.trees[tree], b=arr[idx];
+    snapshot(state);
+    if(exitsOf(b).length){
+      b.exits.pop();
       b.done=false;
       if(b.t) delete b.t.done;
       return true;
     }
-    if(b.status==='tp100' && b.tp300){
-      snapshot(state);
-      b.tp300=false;
-      if(b.t) delete b.t.tp300;
-      return true;
-    }
-    if(b.status==='tp100'){
-      if(idx<arr.length-1) return false;
-      snapshot(state);
-      b.status=b.sl?'sl':'open';
-      b.tp300=false; b.kiteOk=false; b.kiteRemaining=null; b.curPrice=null; b.split=null; b.exits=exitsOf(b).filter(isRunnerExit); b.done=false; b.runnerQty=null;
-      if(b.t){ delete b.t.decision; delete b.t.tp300; delete b.t.kite; delete b.t.done; }
-      return true;
-    }
-    if(b.status==='sl'||b.status==='notp'){
-      if(runnerExitQty(b)>0){
-        snapshot(state);
-        for(var j=b.exits.length-1;j>=0;j--){
-          if(isRunnerExit(b.exits[j])){ b.exits.splice(j,1); break; }
-        }
-        b.done=false; b.runnerQty=null;
-        if(b.t) delete b.t.done;
-        return true;
-      }
-      snapshot(state);
-      b.status='open';
-      b.sl=false; b.slPrice=null; b.slQty=null; b.noTpPrice=null; b.deadPrice=null; b.runnerQty=null;
-      if(b.t){ delete b.t.sl; delete b.t.decision; delete b.t.dead; }
-      return true;
-    }
-    if(b.status==='open'){
-      snapshot(state);
-      arr.splice(idx,1);
-      return true;
-    }
-    return false;
+    arr.splice(idx,1);
+    return true;
   }
-  function kiteValue(b){
-    if(!b||b.status!=='tp100'||b.curPrice==null) return null;
-    var left=kiteLeft(b);
-    if(!(left>0)) return null;
-    return round2(left*b.curPrice*100);
+  function getTimeValue(b,key){
+    var m=/^x(\d+)$/.exec(key);
+    if(m){ var ex=exitsOf(b)[+m[1]]; return ex?ex.t:null; }
+    return b&&b.t?b.t[key]:null;
   }
   function setTime(state,tree,idx,key,text){
     var b=getBlock(state,tree,idx);
-    if(!b||!b.t||!b.t[key]) return false;
-    var iso=parseTimeText(text,b.t[key]);
+    if(!b) return false;
+    var cur=getTimeValue(b,key);
+    if(!cur) return false;
+    var iso=parseTimeText(text,cur);
     if(!iso) return false;
-    b.t[key]=iso;
+    var m=/^x(\d+)$/.exec(key);
+    if(m) exitsOf(b)[+m[1]].t=iso; else b.t[key]=iso;
     return true;
+  }
+
+  /* ---------- migration: saved model-1 states (tp100 / kite / sl / dead / split overrides) -> cards with exit rows ---------- */
+  function lgSlQty(b){
+    if(!b||!b.sl) return 0;
+    var n=b.slQty;
+    if(n==null||n==='') return 0;
+    n=Math.floor(Number(n));
+    if(!isFinite(n)||n<0) return 0;
+    return Math.min(b.qty,n);
+  }
+  function lgRunnerExits(b){ return exitsOf(b).filter(function(x){ return x&&x.phase==='runner'; }); }
+  function lgRunnerQty(b){ return lgRunnerExits(b).reduce(function(n,x){ return n+(x.qty||0); },0); }
+  function lgRem(b){ return b.sl?Math.max(0,b.qty-lgSlQty(b)-lgRunnerQty(b)):b.qty; }
+  function lgSplit(b){
+    var wq=lgRem(b), pre=splitQty(wq), o=b.split;
+    if(!o||(o.tp100==null&&o.tp300==null)) return {s:pre,manual:false};
+    var a=o.tp100==null?null:Math.max(0,Math.min(wq,Math.floor(o.tp100)));
+    var c=o.tp300==null?null:Math.max(0,Math.min(wq,Math.floor(o.tp300)));
+    var t100=a!=null?a:Math.min(pre.tp100,wq-(c==null?0:c));
+    var t300=c!=null?Math.min(c,wq-t100):Math.min(pre.tp300,wq-t100);
+    return {s:{tp100:t100,tp300:t300,kite:wq-t100-t300},manual:true};
+  }
+  function lgSum(b){ return round2(exitsOf(b).reduce(function(n,x){ return n+(x.qty||0)*(x.price||0)*100; },0)); }
+  /* The number the old card showed (without the optional Now $ estimate), minus the cost of contracts the
+     short-lived runner rows sold without charging (a bug in the one build that had them). */
+  function lgPnl(b){
+    var p=b.price, slq=lgSlQty(b), r=lgRem(b), sl=0, rest=0;
+    if(slq) sl=b.slPrice==null?-cost(slq,p):round2(slq*(b.slPrice-p)*100);
+    if(b.status==='dead'){
+      if(r) rest=b.deadPrice==null?-cost(r,p):round2(r*(b.deadPrice-p)*100);
+      rest+=lgSum(b);
+    }else if(b.status==='tp100'){
+      var sp=lgSplit(b);
+      if(sp.manual) rest=round2(sp.s.tp100*p*2*100+(b.tp300?sp.s.tp300*p*4*100:0)-cost(r,p));
+      else rest=b.tp300?cost(r,p):0;
+      rest+=lgSum(b);
+    }else{
+      rest=round2((r?-cost(r,p):0)+lgSum(b));
+    }
+    return round2(sl+rest-cost(lgRunnerQty(b),p));
+  }
+  function migrateBlock(b){
+    if(!b||b.m===MODEL) return b;
+    if(b.status==='notp'){     /* oldest format: No TP == SL on everything */
+      b.status='sl'; b.sl=true;
+      if(b.slQty==null) b.slQty=b.qty;
+      if(b.slPrice==null && b.noTpPrice!=null) b.slPrice=b.noTpPrice;
+    }
+    if(b.sl==null) b.sl=!!(b.slQty||b.slPrice||b.status==='sl'||b.status==='dead');
+    if(b.status!=='open'&&b.status!=='sl'&&b.status!=='tp100'&&b.status!=='dead') b.status='open';
+    var t=b.t||{}, entryT=t.entry||stamp(null), p=b.price, q=b.qty;
+    var legacy=lgPnl(b), rows=[], left=q, seq=0;
+    function add(kind,qty,price,when,extra){
+      qty=Math.min(Math.max(0,Math.floor(qty||0)),left);
+      if(qty<=0) return;
+      left-=qty;
+      var row={kind:kind,qty:qty,price:price,t:when||entryT,_o:seq++};
+      if(extra) for(var k in extra) row[k]=extra[k];
+      rows.push(row);
+    }
+    var slq=lgSlQty(b);
+    if(slq) add('sl',slq,b.slPrice==null?0:b.slPrice,t.sl,b.slPrice==null?{est:true}:null);
+    lgRunnerExits(b).forEach(function(x){ add(x.kind==='sl'?'sl':'tp',x.qty,x.price||0,x.t); });
+    if(b.status==='tp100'){
+      var sp=lgSplit(b).s;
+      add('tp',sp.tp100,p*2,t.decision,{preset:'tp100'});
+      if(b.tp300) add('tp',sp.tp300,p*4,t.tp300,{preset:'tp300'});
+      exitsOf(b).filter(function(x){ return !(x&&x.phase==='runner'); }).forEach(function(x){ add(x.kind==='sl'?'sl':'tp',x.qty,x.price||0,x.t); });
+    }else if(b.status==='dead'){
+      var r=lgRem(b);
+      add('sl',r,b.deadPrice==null?0:b.deadPrice,t.dead,b.deadPrice==null?{est:true}:null);
+    }
+    rows.sort(function(a,c){ return a.t<c.t?-1:a.t>c.t?1:a._o-c._o; });
+    rows.forEach(function(x){ delete x._o; });
+    var nb={
+      n:b.n, m:MODEL, qty:q, price:p, side:b.side==='put'?'put':'call', name:b.name==null?'':b.name,
+      exits:rows, done:!!(b.done||b.status==='dead'||left<=0), curPrice:b.curPrice==null?null:b.curPrice,
+      legacyTp:b.status==='tp100', adj:0, t:{entry:entryT}
+    };
+    if(t.done) nb.t.done=t.done; else if(nb.done) nb.t.done=t.dead||(rows.length?rows[rows.length-1].t:entryT);
+    var now=round2(exitProceeds(nb)-cost(q,p));
+    var diff=round2(legacy-now);
+    if(Math.abs(diff)>=0.005) nb.adj=diff;
+    return nb;
+  }
+  function migrateTrees(s){
+    var changed=false;
+    TREES.forEach(function(t){
+      if(!Array.isArray(s.trees[t])) s.trees[t]=[];
+      s.trees[t]=s.trees[t].filter(Boolean).map(function(b){
+        if(b.m!==MODEL){ changed=true; return migrateBlock(b); }
+        if(!Array.isArray(b.exits)) b.exits=[];
+        return b;
+      });
+    });
+    s.m=MODEL;
+    return changed;
   }
 
   function load(storage){
@@ -550,25 +447,12 @@
         if(s.names[t] && s.trees[t] && s.trees[t][0] && !s.trees[t][0].name){
           s.trees[t][0].name=s.names[t];
         }
-        (s.trees[t]||[]).forEach(function(b){
-          if(!b) return;
-          if(b.name==null) b.name='';
-          if(b.status==='notp'){
-            b.status='sl'; b.sl=true;
-            if(b.slQty==null) b.slQty=b.qty;
-            if(b.slPrice==null && b.noTpPrice!=null) b.slPrice=b.noTpPrice;
-            if(b.t && b.t.decision && !b.t.sl) b.t.sl=b.t.decision;
-          }
-          if(b.sl==null) b.sl=!!(b.slQty||b.slPrice||b.status==='sl'||b.status==='dead');
-          if(b.slPrice===undefined) b.slPrice=null;
-          if(b.slQty===undefined) b.slQty=null;
-          if(b.deadPrice===undefined) b.deadPrice=null;
-          if(!Array.isArray(b.exits)) b.exits=[];
-          if(b.done==null) b.done=false;
-          if(b.runnerQty===undefined) b.runnerQty=null;
-          if(!b.split||typeof b.split!=='object'||(b.split.tp100==null&&b.split.tp300==null)) b.split=null;
-        });
       });
+      if(migrateTrees(s)){
+        s.history=[];     /* old undo snapshots are model-1 shaped */
+        try{ if(!storage.getItem(STORAGE_KEY+'-pre-model2')) storage.setItem(STORAGE_KEY+'-pre-model2',raw); }catch(e){}
+      }
+      TREES.forEach(function(t){ s.trees[t].forEach(function(b){ if(b.name==null) b.name=''; if(b.adj==null) b.adj=0; }); });
       return s;
     }catch(e){ return newState(); }
   }
@@ -607,23 +491,28 @@
   function esc(s){ return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
 
   var api={
-    STORAGE_KEY:STORAGE_KEY,TREES:TREES,QUICK_QTY:QUICK_QTY,
+    STORAGE_KEY:STORAGE_KEY,TREES:TREES,QUICK_QTY:QUICK_QTY,MODEL:MODEL,MAX_TRADES:MAX_TRADES,
     newState:newState,splitQty:splitQty,targets:targets,cost:cost,label:label,
-    formatET:formatET,formatDateET:formatDateET,lockedSize:lockedSize,kiteLeft:kiteLeft,blockLocked:blockLocked,slQtyOf:slQtyOf,remQty:remQty,workingQty:workingQty,slPnl:slPnl,remPnl:remPnl,defaultKite:defaultKite,effSplit:effSplit,hasSplitOverride:hasSplitOverride,exitsOf:exitsOf,exitQty:exitQty,exitProceeds:exitProceeds,setSplitOverride:setSplitOverride,addExit:addExit,setRunnerQty:setRunnerQty,completeOptionName:completeOptionName,runnerExitQty:runnerExitQty,kiteExitQty:kiteExitQty,isRunnerExit:isRunnerExit,
-    derive:derive,canAdd:canAdd,maxQtyAllowed:maxQtyAllowed,addEntry:addEntry,decide:decide,toggle:toggle,
-    setKiteRemaining:setKiteRemaining,setCurrentPrice:setCurrentPrice,setSlPrice:setSlPrice,setSlQty:setSlQty,setDeadPrice:setDeadPrice,kiteValue:kiteValue,setTime:setTime,parseTimeText:parseTimeText,setName:setName,setBlockName:setBlockName,undo:undo,undoBlock:undoBlock,canUndoBlock:canUndoBlock,load:load,save:save,
-    parsePrice:parsePrice,parseQty:parseQty,parseRemaining:parseRemaining,
+    formatET:formatET,formatDateET:formatDateET,lockedSize:lockedSize,
+    exitsOf:exitsOf,soldQty:soldQty,leftQty:leftQty,exitProceeds:exitProceeds,hasTp:hasTp,hasSl:hasSl,blockStatus:blockStatus,
+    blockLocked:blockLocked,kiteValue:kiteValue,presetFor:presetFor,addExit:addExit,
+    derive:derive,canAdd:canAdd,reentryBlocked:reentryBlocked,maxQtyAllowed:maxQtyAllowed,addEntry:addEntry,
+    completeOptionName:completeOptionName,setCurrentPrice:setCurrentPrice,setTime:setTime,parseTimeText:parseTimeText,
+    setName:setName,setBlockName:setBlockName,undo:undo,undoBlock:undoBlock,canUndoBlock:canUndoBlock,load:load,save:save,
+    migrateBlock:migrateBlock,
+    parsePrice:parsePrice,parseQty:parseQty,
     formatMoney:formatMoney,formatSignedMoney:formatSignedMoney,capitalTone:capitalTone,formatPrice:formatPrice
   };
 
   /* ---------- UI ---------- */
-  var state, ui={form:null,msg:''};
+  var state, ui={form:null,msg:'',draft:{}};
 
   function $(id){ return document.getElementById(id); }
   function persist(){ save(root.localStorage,state); }
+  function dkey(tree,idx){ return tree+':'+idx; }
 
   function tstamp(b,key,tree,idx){
-    var v=b.t&&b.t[key];
+    var v=getTimeValue(b,key);
     if(!v) return '';
     var txt=formatET(v);
     return '<input class="ts" type="text" data-ts data-t="'+tree+'" data-i="'+idx+'" data-k="'+key+'" value="'+esc(txt)+'" style="width:'+(txt.length+1)+'ch" aria-label="Edit time" title="Tap to edit time">';
@@ -631,15 +520,15 @@
 
   function renderSummary(){
     var d=derive(state);
-    $('sumKites').textContent=d.activeKites;
-    $('sumKitesSub').textContent=d.kiteQty+(d.kiteQty===1?' contract':' contracts');
+    $('sumKites').textContent=d.openQty;
+    $('sumKitesSub').textContent=d.openCards+(d.openCards===1?' position':' positions');
     var cap=$('sumCapital');
     cap.textContent=formatSignedMoney(d.lockedCapital);
     cap.classList.toggle('neg', d.trades>0 && d.lockedCapital<0);
     cap.classList.toggle('pos', d.trades>0 && d.lockedCapital>=0);
     $('sumBlock').textContent=d.lockedSize==null?'Not set':d.lockedSize;
     $('sumTrades').textContent=d.trades+' / '+d.allowed;
-    $('sumTradesSub').textContent='200% cap';
+    $('sumTradesSub').textContent='2 + TP hits (max '+d.maxTrades+')';
     $('undoBtn').disabled=!state.history.length;
     renderPrintHead(d);
   }
@@ -649,7 +538,7 @@
     if(!el) return;
     el.querySelector('[data-print-date]').textContent=formatDateET(new Date())+' · printed '+formatET(new Date());
     el.querySelector('[data-print-sum]').textContent=
-      'Active Kites '+d.activeKites+' ('+d.kiteQty+' contracts) · Locked Capital '+formatSignedMoney(d.lockedCapital)+
+      'Open '+d.openQty+' contracts in '+d.openCards+' positions · Locked Capital '+formatSignedMoney(d.lockedCapital)+
       ' · Locked Block '+(d.lockedSize==null?'Not set':d.lockedSize);
   }
 
@@ -662,8 +551,8 @@
       return '<button type="button" data-action="quick" data-q="'+q+'"'+(off?' disabled':'')+'>'+q+'</button>';
     }).join('');
     return '<form class="entry-form" data-form="'+tree+'" data-side="call" autocomplete="off">'+
-      '<div class="ef-title">Entry '+esc(lab)+'</div>'+
-      '<input class="tname" name="tname" type="text" maxlength="80" placeholder="Trade name (e.g. Dec 1 670 Call)" aria-label="Trade name">'+
+      '<div class="ef-title">'+(idx>0?'Re-entry ':'Entry ')+esc(lab)+'</div>'+
+      '<input class="tname" name="tname" type="text" maxlength="80" placeholder="Trade name (e.g. 670, then tap Call or Put)" aria-label="Trade name">'+
       '<div class="side-row" role="group" aria-label="QQQ side"><button type="button" class="on call" data-action="side" data-s="call">QQQ Call</button><button type="button" class="put" data-action="side" data-s="put">QQQ Put</button></div>'+
       '<label>Entry price<input name="price" type="text" inputmode="decimal" placeholder="0.20" aria-label="Entry price"></label>'+
       '<div class="hint">$0.01–$0.50 · no add below average</div>'+
@@ -676,90 +565,43 @@
   }
 
   function blockHtml(tree,idx,b){
-    var lab=label(tree,idx), sp=splitQty(b.qty), tg=targets(b.price);
-    var pnl=blockLocked(b), tone=pnl<0?'neg':'pos';
-    var h='<div class="blk st-'+b.status+'">';
+    var lab=label(tree,idx), tg=targets(b.price), left=leftQty(b);
+    var pnl=blockLocked(b), tone=pnl<0?'neg':'pos', key=dkey(tree,idx);
+    var h='<div class="blk st-'+blockStatus(b)+'">';
     h+='<div class="blk-top"><span class="blk-id">'+esc(lab)+'</span>'+(b.side?'<span class="side-badge '+b.side+'">QQQ '+b.side.toUpperCase()+'</span>':'')+'<span class="blk-main">'+b.qty+' × '+formatPrice(b.price)+'</span>'+
        '<span class="blk-end"><span class="blk-pnl '+tone+'" data-pnl data-t="'+tree+'" data-i="'+idx+'">'+formatSignedMoney(pnl)+'</span>'+
-       (canUndoBlock(state,tree,idx)?'<button type="button" class="blk-undo" data-action="undo-block" data-t="'+tree+'" data-i="'+idx+'" title="Undo this block" aria-label="Undo this block">↩</button>':'')+
+       (canUndoBlock(state,tree,idx)?'<button type="button" class="blk-undo" data-action="undo-block" data-t="'+tree+'" data-i="'+idx+'" title="Undo the last exit" aria-label="Undo the last exit">↩</button>':'')+
        '</span></div>';
     h+='<input class="tname" type="text" maxlength="80" data-bname data-t="'+tree+'" data-i="'+idx+'" placeholder="Trade name (e.g. Dec 1 670 Call)" value="'+esc(b.name||'')+'" aria-label="Trade name">';
     h+='<div class="stamp">In '+tstamp(b,'entry',tree,idx)+'</div>';
-    var wq=workingQty(b); sp=splitQty(wq);
-    if(b.sl){
-      h+='<div class="term">SL</div><div class="stamp">'+tstamp(b,'sl',tree,idx)+'</div>';
-      h+='<div class="kite-row sl-row">'+
-        '<label class="kite-px">SL $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="SL $" data-slpx data-t="'+tree+'" data-i="'+idx+'" value="'+(b.slPrice==null?'':b.slPrice)+'" aria-label="Stop-loss price"></label>'+
-        '<label class="kite-px">SL qty <input type="text" inputmode="numeric" maxlength="4" data-slqty data-t="'+tree+'" data-i="'+idx+'" value="'+(b.slQty==null?'':b.slQty)+'" aria-label="Stop-loss contracts"></label>'+
-        (b.status==='sl'&&remQty(b)>0&&!b.done
-          ?'<label class="rem rem-tap">Now: <input type="text" inputmode="numeric" maxlength="4" data-remqty data-rem data-t="'+tree+'" data-i="'+idx+'" value="'+remQty(b)+'" aria-label="Contracts left"> left</label>'
-          :'<span class="rem" data-rem data-t="'+tree+'" data-i="'+idx+'">Now: '+remQty(b)+' left</span>')+
-        '</div>';
+    var exs=exitsOf(b);
+    if(exs.length){
+      h+='<div class="exit-list">'+exs.map(function(x,i){
+        return '<div class="xrow '+x.kind+'"><span class="xk">'+(x.kind==='sl'?'SL':'TP')+'</span>'+
+          '<span class="xq">'+x.qty+' × '+formatPrice(x.price)+(x.est?' <em title="No price was saved for this exit">?</em>':'')+'</span>'+
+          '<span class="xa">'+formatMoney(round2(x.qty*x.price*100))+'</span>'+tstamp(b,'x'+i,tree,idx)+'</div>';
+      }).join('')+'</div>';
     }
-    if(b.status==='open'){
-      h+='<div class="tg">TP 100% '+formatPrice(tg.tp100)+' ×'+sp.tp100+' · TP 300% '+formatPrice(tg.tp300)+' ×'+sp.tp300+' · Kite ×'+sp.kite+'</div>';
-      h+='<div class="acts"><button class="ok" data-action="tp100" data-t="'+tree+'" data-i="'+idx+'">TP 100% · OK</button>'+
-         '<button class="no" data-action="notp" data-t="'+tree+'" data-i="'+idx+'">No TP / SL</button></div>';
-    }else if(b.status==='sl'){
-      var rEx=exitsOf(b).filter(isRunnerExit);
-      if(rEx.length){
-        h+='<div class="exit-list">'+rEx.map(function(x){
-          var lab=x.kind==='sl'?'SL':(x.kind==='tp'?'TP':'Sold');
-          return '<div class="stamp">'+lab+' '+x.qty+' × '+formatPrice(x.price)+' = '+formatMoney(round2(x.qty*x.price*100))+' '+formatET(x.t)+'</div>';
-        }).join('')+'</div>';
-      }
-      if(b.done){
-        h+='<div class="done fin">✓ Finished <span class="tg-in">all contracts sold</span> '+tstamp(b,'done',tree,idx)+'</div>';
-      }else if(remQty(b)>0){
-        h+='<div class="tg">TP 100% '+formatPrice(tg.tp100)+' ×'+sp.tp100+' · TP 300% '+formatPrice(tg.tp300)+' ×'+sp.tp300+' · Kite ×'+sp.kite+'</div>';
-        h+='<div class="acts"><button class="ok" data-action="tp100" data-t="'+tree+'" data-i="'+idx+'">TP 100% · OK</button>'+
-           '<button class="dead" data-action="dead" data-t="'+tree+'" data-i="'+idx+'">Dead</button></div>';
-        if(b.runnerQty!=null&&b.runnerQty>0){
-          var rq=Math.min(b.runnerQty,remQty(b));
-          h+='<div class="kite-row exit-row">'+
-            '<label class="kite-px">Exit $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Price" data-expx data-t="'+tree+'" data-i="'+idx+'" aria-label="Exit price"></label>'+
-            '<label class="kite-px">Qty <input type="text" inputmode="numeric" maxlength="4" data-exqty data-t="'+tree+'" data-i="'+idx+'" value="'+rq+'" aria-label="Contracts to exit"></label></div>';
-          h+='<div class="acts exit-acts"><button class="ok" data-action="exit-tp" data-t="'+tree+'" data-i="'+idx+'">TP</button>'+
-             '<button class="no" data-action="exit-sl" data-t="'+tree+'" data-i="'+idx+'">SL</button></div>';
-        }
-      }else{
-        h+='<div class="term">Full SL</div>';
-      }
-    }else if(b.status==='dead'){
-      h+='<div class="term">Dead</div><div class="stamp">'+tstamp(b,'dead',tree,idx)+'</div>';
-      h+='<div class="kite-row notp-row"><label class="kite-px">Close $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Close $" data-dead data-t="'+tree+'" data-i="'+idx+'" value="'+(b.deadPrice==null?'':b.deadPrice)+'" aria-label="Close price"></label></div>';
-    }else{
-      sp=effSplit(b);
-      h+='<div class="done">✓ TP 100% <span class="tg-in">'+formatPrice(tg.tp100)+' ×'+sp.tp100+(hasSplitOverride(b)?' (manual)':'')+'</span> '+tstamp(b,'decision',tree,idx)+'</div>';
-      var pre=splitQty(workingQty(b)), so=b.split||{};
-      h+='<div class="kite-row split-row">'+
-        '<label class="kite-px">Sold TP 100% <input type="text" inputmode="numeric" maxlength="4" data-split100 data-t="'+tree+'" data-i="'+idx+'" value="'+(so.tp100==null?'':so.tp100)+'" placeholder="'+pre.tp100+'" aria-label="Contracts sold at TP 100%"></label>'+
-        '<label class="kite-px">Sold TP 300% <input type="text" inputmode="numeric" maxlength="4" data-split300 data-t="'+tree+'" data-i="'+idx+'" value="'+(so.tp300==null?'':so.tp300)+'" placeholder="'+pre.tp300+'" aria-label="Contracts sold at TP 300%"></label>'+
-        '<span class="rem split-note">'+(hasSplitOverride(b)?'Manual · kite '+sp.kite:'Preset 50/25/25')+'</span></div>';
-      h+='<div class="acts">'+
-        '<button class="'+(b.tp300?'on':'ok')+'" data-action="tp300" data-t="'+tree+'" data-i="'+idx+'">'+(b.tp300?'✓ ':'')+'TP 300% · OK <small>'+formatPrice(tg.tp300)+' ×'+sp.tp300+'</small></button>'+
-        '<button class="'+(b.kiteOk?'on':'ok')+'" data-action="kiteOk" data-t="'+tree+'" data-i="'+idx+'">'+(b.kiteOk?'✓ ':'')+'Kite · OK</button></div>';
-      h+='<div class="stamp">'+(b.tp300?'TP 300% '+tstamp(b,'tp300',tree,idx)+' ':'')+(b.kiteOk?'Kite '+tstamp(b,'kite',tree,idx):'')+'</div>';
-      var kv=kiteValue(b);
-      h+='<div class="kite-row"><label class="kite-left">Kite left <input type="text" inputmode="numeric" data-kite data-t="'+tree+'" data-i="'+idx+'" value="'+kiteLeft(b)+'" aria-label="Kite contracts left"></label>'+
-        '<label class="kite-px">Now <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Now $" data-cur data-t="'+tree+'" data-i="'+idx+'" value="'+(b.curPrice==null?'':b.curPrice)+'" aria-label="Current price"></label>'+
-        '<span class="kv" data-kv>'+(kv==null?'':formatMoney(kv))+'</span></div>';
-      var exs=exitsOf(b);
-      if(exs.length){
-        h+='<div class="exit-list">'+exs.map(function(x){
-          return '<div class="stamp">'+(x.kind==='sl'?'SL':(x.kind==='tp'?'TP':'Sold'))+' '+x.qty+' × '+formatPrice(x.price)+' = '+formatMoney(round2(x.qty*x.price*100))+' '+formatET(x.t)+'</div>';
-        }).join('')+'</div>';
-      }
-      if(b.done){
-        h+='<div class="done fin">✓ Finished <span class="tg-in">all contracts sold</span> '+tstamp(b,'done',tree,idx)+'</div>';
-      }else if(kiteLeft(b)>0){
-        h+='<div class="kite-row exit-row">'+
-          '<label class="kite-px">Exit $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Price" data-expx data-t="'+tree+'" data-i="'+idx+'" aria-label="Exit price"></label>'+
-          '<label class="kite-px">Qty <input type="text" inputmode="numeric" maxlength="4" data-exqty data-t="'+tree+'" data-i="'+idx+'" value="'+kiteLeft(b)+'" aria-label="Contracts to exit"></label></div>';
-        h+='<div class="acts exit-acts"><button class="no" data-action="exit-sl" data-t="'+tree+'" data-i="'+idx+'">SL</button>'+
-           '<button class="ok" data-action="exit-sell" data-t="'+tree+'" data-i="'+idx+'">Sell remaining</button></div>';
-      }
+    if(b.done){
+      h+='<div class="done fin">✓ Finished <span class="tg-in">all contracts sold</span> '+tstamp(b,'done',tree,idx)+'</div>';
+      return h+'</div>';
     }
+    var d=ui.draft[key]||{};
+    var qv=d.qty!=null&&/^\d+$/.test(String(d.qty))&&+d.qty>=1&&+d.qty<=left?d.qty:left;
+    var p1=presetFor(b,'tp100'), p3=presetFor(b,'tp300');
+    function used(n){ return exs.some(function(x){ return x.preset===n; }); }
+    h+='<div class="left-line"><b class="left-n" data-left>'+left+' left</b><span class="left-of">of '+b.qty+'</span></div>';
+    h+='<div class="chips" role="group" aria-label="Quick fill">'+
+       '<button type="button" class="chip'+(used('tp100')?' used':'')+'" data-action="preset" data-p="tp100" data-t="'+tree+'" data-i="'+idx+'">TP 100% <small>×'+p1.qty+' @ '+formatPrice(p1.price)+'</small></button>'+
+       '<button type="button" class="chip'+(used('tp300')?' used':'')+'" data-action="preset" data-p="tp300" data-t="'+tree+'" data-i="'+idx+'">TP 300% <small>×'+p3.qty+' @ '+formatPrice(p3.price)+'</small></button></div>';
+    h+='<div class="kite-row exit-row">'+
+       '<label class="kite-px">Qty <input type="text" inputmode="numeric" maxlength="4" data-exqty data-t="'+tree+'" data-i="'+idx+'" value="'+qv+'" aria-label="Contracts to exit"></label>'+
+       '<label class="kite-px">Exit $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Price" data-expx data-t="'+tree+'" data-i="'+idx+'" value="'+(d.px==null?'':esc(d.px))+'" aria-label="Exit price"></label></div>';
+    h+='<div class="acts exit-acts"><button class="ok" data-action="exit-tp" data-t="'+tree+'" data-i="'+idx+'">TP</button>'+
+       '<button class="no" data-action="exit-sl" data-t="'+tree+'" data-i="'+idx+'">SL</button></div>';
+    var kv=kiteValue(b);
+    h+='<div class="kite-row"><label class="kite-px">Now $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="optional" data-cur data-t="'+tree+'" data-i="'+idx+'" value="'+(b.curPrice==null?'':b.curPrice)+'" aria-label="Current price"></label>'+
+       '<span class="kv" data-kv>'+(kv==null?'':formatMoney(kv))+'</span></div>';
     return h+'</div>';
   }
 
@@ -769,18 +611,20 @@
       var arr=state.trees[tree];
       h+='<div class="tree" data-tree="'+tree+'"><div class="flow">';
       arr.forEach(function(b,i){
-        if(i>0) h+='<div class="conn"><span>if TP</span></div>';
+        if(i>0) h+='<div class="conn"><span>re-entry</span></div>';
         h+='<div class="stage">'+blockHtml(tree,i,b)+'</div>';
       });
       var next=canAdd(state,tree);
       var nextIdx=arr.length;
       var formKey=tree+':'+nextIdx;
       if(next){
-        if(nextIdx>0) h+='<div class="conn"><span>if TP</span></div>';
+        if(nextIdx>0) h+='<div class="conn"><span>opt-in</span></div>';
         h+='<div class="stage">';
         if(ui.form===formKey) h+=formHtml(tree,nextIdx);
-        else h+='<button class="entry-btn'+(nextIdx>0?' extra':'')+'" data-action="open" data-t="'+tree+'" data-i="'+nextIdx+'">'+(nextIdx>0?'+ Extra '+esc(label(tree,nextIdx)):'Entry '+tree)+'</button>';
+        else h+='<button class="entry-btn'+(nextIdx>0?' extra':'')+'" data-action="open" data-t="'+tree+'" data-i="'+nextIdx+'">'+(nextIdx>0?'+ Re-entry '+esc(label(tree,nextIdx)):'Entry '+tree)+'</button>';
         h+='</div>';
+      }else if(reentryBlocked(state,tree)){
+        h+='<div class="stage"><div class="hint capnote">Re-entry limit reached ('+derive(state).trades+' of '+derive(state).allowed+' allowed). A TP on another entry unlocks one more (max '+MAX_TRADES+').</div></div>';
       }
       h+='</div></div>';
     });
@@ -812,29 +656,33 @@
         return;
       }
       if(a==='undo-block'){
-        if(undoBlock(state,t,i)){ persist(); render(); }
+        if(undoBlock(state,t,i)){ delete ui.draft[dkey(t,i)]; persist(); render(); }
         return;
       }
       if(a==='quick'){
         var f=btn.closest('form'); f.elements.qty.value=btn.getAttribute('data-q'); return;
       }
-      if(a==='exit-sl'||a==='exit-sell'||a==='exit-tp'){
-        var xr=btn.closest('.stage');
-        var xp=xr&&xr.querySelector('input[data-expx]'), xq=xr&&xr.querySelector('input[data-exqty]');
-        var xkind=a==='exit-sl'?'sl':(a==='exit-tp'?'tp':'sell');
-        var xres=addExit(state,t,i,xkind,xp?xp.value:'',xq?xq.value:'');
-        if(!xres.ok){ flash(xres.error); return; }
-        persist(); render();
-        flash(xres.finished?'Trade finished':(xres.left+' left'));
+      var xr=btn.closest('.stage');
+      var xp=xr&&xr.querySelector('input[data-expx]'), xq=xr&&xr.querySelector('input[data-exqty]');
+      var key=dkey(t,i);
+      if(a==='preset'){
+        var blk=getBlock(state,t,i), pr=blk&&presetFor(blk,btn.getAttribute('data-p'));
+        if(!pr||!pr.qty){ flash('Nothing left to sell'); return; }
+        if(xq) xq.value=pr.qty;
+        if(xp) xp.value=pr.price;
+        ui.draft[key]={qty:String(pr.qty),px:String(pr.price),preset:pr.name,pq:pr.qty,ppx:pr.price};
         return;
       }
-      if(a==='tp100') decide(state,t,i,'tp100');
-      else if(a==='notp'||a==='sl') decide(state,t,i,'notp');
-      else if(a==='dead') decide(state,t,i,'dead');
-      else if(a==='tp300') toggle(state,t,i,'tp300');
-      else if(a==='kiteOk') toggle(state,t,i,'kiteOk');
-      else return;
-      persist(); render();
+      if(a==='exit-sl'||a==='exit-tp'){
+        var d=ui.draft[key]||{}, kind=a==='exit-sl'?'sl':'tp';
+        var usePreset=kind==='tp'&&d.preset&&xq&&xp&&+xq.value===d.pq&&+xp.value===d.ppx?d.preset:null;
+        var xres=addExit(state,t,i,kind,xp?xp.value:'',xq?xq.value:'',null,usePreset);
+        if(!xres.ok){ flash(xres.error); return; }
+        delete ui.draft[key];
+        persist(); render();
+        flash((xres.finished?'✓ Finished':(xres.left+' left'))+' · '+(kind==='sl'?'SL':'TP')+' '+xres.qty+(xres.capped?' (capped at what was left)':''));
+        return;
+      }
     });
 
     $('trees').addEventListener('submit',function(e){
@@ -849,14 +697,6 @@
       if(r.clamped) flash('Contracts capped at day block '+r.max);
     });
 
-    function onKite(e){
-      var inp=e.target.closest('input[data-kite]');
-      if(!inp) return;
-      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
-      var ok=setKiteRemaining(state,t,i,inp.value);
-      if(!ok) return;
-      paintPnL(t,i); persist(); renderSummary();
-    }
     function paintPnL(tree,idx){
       var b=getBlock(state,tree,idx); if(!b) return;
       var el=document.querySelector('[data-pnl][data-t="'+tree+'"][data-i="'+idx+'"]');
@@ -877,93 +717,39 @@
       if(kvEl) kvEl.textContent=kv==null?'':formatMoney(kv);
       paintPnL(t,i); persist(); renderSummary();
     }
-    function onSlPx(e){
-      var inp=e.target.closest('input[data-slpx]');
-      if(!inp) return;
-      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
-      if(!setSlPrice(state,t,i,inp.value)) return;
-      paintPnL(t,i); persist(); renderSummary();
-    }
-    function onSlQty(e){
-      var inp=e.target.closest('input[data-slqty]');
-      if(!inp) return;
-      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
-      if(!setSlQty(state,t,i,inp.value)) return;
-      var b=getBlock(state,t,i);
-      var remEl=document.querySelector('[data-rem][data-t="'+t+'"][data-i="'+i+'"]');
-      if(remEl&&b){
-        if(remEl.tagName==='INPUT') remEl.value=remQty(b);
-        else remEl.textContent='Now: '+remQty(b)+' left';
-      }
-      paintPnL(t,i); persist(); renderSummary();
-    }
-    function onDeadPx(e){
-      var inp=e.target.closest('input[data-dead]');
-      if(!inp) return;
-      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
-      if(!setDeadPrice(state,t,i,inp.value)) return;
-      paintPnL(t,i); persist(); renderSummary();
-    }
     function onName(e){
       var inp=e.target.closest('input[data-bname]');
       if(!inp) return;
       setBlockName(state,inp.getAttribute('data-t'),+inp.getAttribute('data-i'),inp.value);
       persist();
     }
-    $('trees').addEventListener('input',function(e){ onKite(e); onCur(e); onSlPx(e); onSlQty(e); onDeadPx(e); onName(e); });
-    function commitRunnerQty(inp){
+    function onExitDraft(e){
+      var inp=e.target.closest('input[data-expx],input[data-exqty]');
       if(!inp) return;
-      var t=inp.getAttribute('data-t'), i=+inp.getAttribute('data-i');
-      var res=setRunnerQty(state,t,i,inp.value);
-      if(!res.ok){ flash(res.error); return; }
-      persist(); render();
+      var k=dkey(inp.getAttribute('data-t'),+inp.getAttribute('data-i'));
+      var d=ui.draft[k]||(ui.draft[k]={});
+      if(inp.matches('[data-expx]')) d.px=inp.value; else d.qty=inp.value;
     }
+    $('trees').addEventListener('input',function(e){ onCur(e); onName(e); onExitDraft(e); });
     $('trees').addEventListener('keydown',function(e){
       if(e.key==='Enter'&&e.target.matches('input[data-ts]')){ e.preventDefault(); e.target.blur(); }
-      if(e.key==='Enter'&&e.target.matches('input[data-remqty]')){ e.preventDefault(); commitRunnerQty(e.target); }
     });
-    $('trees').addEventListener('focusin',function(e){
-      if(e.target.matches('input[data-ts],input[data-remqty]')) e.target.select();
-    });
+    $('trees').addEventListener('focusin',function(e){ if(e.target.matches('input[data-ts],input[data-exqty]')) e.target.select(); });
     $('trees').addEventListener('change',function(e){
-      var remq=e.target.closest('input[data-remqty]');
-      if(remq){ commitRunnerQty(remq); return; }
-      var slq=e.target.closest('input[data-slqty]');
-      if(slq){
-        var t=slq.getAttribute('data-t'), i=+slq.getAttribute('data-i');
-        var b=getBlock(state,t,i);
-        if(b){ slq.value=b.slQty==null?'':b.slQty; persist(); render(); }
-        return;
-      }
-      var sp1=e.target.closest('input[data-split100],input[data-split300]');
-      if(sp1){
-        var st1=sp1.getAttribute('data-t'), si=+sp1.getAttribute('data-i');
-        var row=sp1.closest('.split-row');
-        var r1=setSplitOverride(state,st1,si,row.querySelector('[data-split100]').value,row.querySelector('[data-split300]').value);
-        if(!r1.ok) flash(r1.error);
-        persist(); render();
-        return;
-      }
       var ts=e.target.closest('input[data-ts]');
       if(ts){
         var tt=ts.getAttribute('data-t'), ti=+ts.getAttribute('data-i'), tk=ts.getAttribute('data-k');
         setTime(state,tt,ti,tk,ts.value);
-        var bb=getBlock(state,tt,ti);
-        if(bb&&bb.t[tk]){ ts.value=formatET(bb.t[tk]); ts.style.width=(ts.value.length+1)+'ch'; }
+        var bb=getBlock(state,tt,ti), tv=bb&&getTimeValue(bb,tk);
+        if(tv){ ts.value=formatET(tv); ts.style.width=(ts.value.length+1)+'ch'; }
         persist(); return;
-      }
-      onKite(e);
-      var inp=e.target.closest('input[data-kite]');
-      if(inp){
-        var b=getBlock(state,inp.getAttribute('data-t'),+inp.getAttribute('data-i'));
-        if(b) inp.value=kiteLeft(b);
       }
     });
 
-    $('undoBtn').addEventListener('click',function(){ if(undo(state)){ ui.form=null; persist(); render(); } });
+    $('undoBtn').addEventListener('click',function(){ if(undo(state)){ ui.form=null; ui.draft={}; persist(); render(); } });
     $('resetBtn').addEventListener('click',function(){
       if(!root.confirm||root.confirm('Reset the day? This clears both entries.')){
-        state=newState(); ui.form=null; persist(); render();
+        state=newState(); ui.form=null; ui.draft={}; persist(); render();
       }
     });
     $('printBtn').addEventListener('click',function(){ renderSummary(); root.print(); });

@@ -16,7 +16,7 @@
 <meta name="application-name" content="Apex Book">
 <link rel="stylesheet" href="apex.css">
 <title>Chart — Apex Book</title>
-<meta name="description" content="Apex Book chart: Entry 1 and Entry 2 bracket flows with TP 100%, TP 300% and kite tracking (draft).">
+<meta name="description" content="Apex Book chart: Entry 1 and Entry 2 bracket flows where each trade is one card and TP / SL exits are rows on it (draft).">
 <style>
 :root{--bg:#0e0f0c;--panel:#121826;--panel2:#182032;--line:#263048;--text:#e6ebf5;--muted:#8a96ad;--accent:#4f8cff;--green:#22c55e;--red:#ef4444;--amber:#f59e0b;--purple:#a78bfa}
 *{box-sizing:border-box}
@@ -80,12 +80,25 @@ h1 .draft{font-size:.62rem;font-weight:800;letter-spacing:.6px;text-transform:up
 .entry-btn{width:100%;min-height:52px;font-size:1.05rem;font-weight:700;background:var(--accent);border-color:var(--accent);color:#fff}
 .entry-btn.extra{background:transparent;border:1px dashed var(--accent);color:var(--accent)}
 .blk{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-.blk.st-tp100{border-color:rgba(34,197,94,.55)}
+.blk.st-tp,.blk.st-done{border-color:rgba(34,197,94,.55)}
 .blk.st-notp,.blk.st-dead{border-color:rgba(239,68,68,.5)}
 .blk.st-sl{border-color:rgba(245,158,11,.55)}
+.blk.st-done.st-sl{border-color:rgba(245,158,11,.55)}
 .rem{font-size:.85rem;font-weight:700;color:var(--amber);white-space:nowrap}
-.rem-tap{display:inline-flex;align-items:center;gap:6px;margin:0;text-transform:none;letter-spacing:0;cursor:pointer}
-.rem-tap input{width:56px;min-height:40px;padding:6px 8px;font-weight:700;color:var(--amber);border-color:rgba(245,158,11,.45);font-variant-numeric:tabular-nums}
+.left-line{display:flex;align-items:baseline;gap:8px;margin-top:10px}
+.left-n{font-size:1.5rem;font-weight:800;color:var(--amber);font-variant-numeric:tabular-nums}
+.left-of{font-size:.82rem;color:var(--muted)}
+.chips{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+.chip{flex:1;min-height:48px;min-width:130px;font-weight:700;border-color:rgba(34,197,94,.45);color:#9be8b6}
+.chip small{display:block;font-weight:400;font-size:.72rem;color:var(--muted)}
+.chip.used{opacity:.6}
+.exit-list{margin-top:8px}
+.xrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:.88rem;font-variant-numeric:tabular-nums;padding:4px 0;border-bottom:1px dashed var(--line)}
+.xrow .xk{font-weight:800;min-width:2ch}
+.xrow.tp .xk{color:var(--green)}.xrow.sl .xk{color:var(--red)}
+.xrow .xa{color:var(--muted);margin-left:auto}
+.xrow em{color:var(--amber);font-style:normal;font-weight:800}
+.capnote{padding:10px 4px}
 .acts .dead{border-color:rgba(245,158,11,.55);color:#f4d08a}
 .blk-top{display:flex;align-items:baseline;gap:8px}
 .blk-id{font-weight:800;color:var(--accent);min-width:1.4em}
@@ -110,10 +123,11 @@ input.ts:focus{outline:none;border-bottom:1px solid var(--accent);color:var(--te
 .kite-row .kite-left input{width:64px}
 .split-row input,.exit-row input{width:72px}
 .split-note{font-size:.75rem;font-weight:600;color:var(--muted)}
-.exit-acts button{min-height:40px}
+.exit-acts button{min-height:52px;font-size:1.05rem}
+.exit-acts .ok{background:rgba(34,197,94,.12)}.exit-acts .no{background:rgba(239,68,68,.12)}
 .done.fin{color:var(--green)}
 .kite-px{display:flex;align-items:center;gap:6px;margin:0;text-transform:none;font-size:.85rem;color:var(--muted)}
-.kite-px input{width:84px;padding:6px 8px}
+.kite-px input{width:84px;padding:6px 8px;min-height:44px;font-size:1rem}
 .kv{font-weight:700;color:var(--green);font-variant-numeric:tabular-nums;font-size:.9rem}
 .acts{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
 .acts button{flex:1;min-height:44px;font-weight:600;min-width:120px}
@@ -150,7 +164,7 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
 @media print{
   @page{size:letter;margin:0.5in}
   html,body{background:#fff!important;color:#000!important}
-  header.top,.tabbar,.bar-btns,#flash,footer,.entry-btn,.acts,.entry-form,.hint,.blk-undo,.exit-row{display:none!important}
+  header.top,.tabbar,.bar-btns,#flash,footer,.entry-btn,.acts,.entry-form,.hint,.blk-undo,.exit-row,.chips{display:none!important}
   main{padding:0!important;max-width:none!important}
   section.card{background:#fff!important;border:0!important;padding:0!important;margin:0!important}
   .print-head{display:block;border-bottom:2px solid #000;margin-bottom:8px;padding-bottom:6px}
@@ -177,7 +191,7 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
   .tname:placeholder-shown{display:none}
   input.ts,input.ts:hover{color:#333!important;border:0!important;background:none!important;padding:0!important;appearance:none;min-width:0}
   input::placeholder{color:transparent}
-  .kite-px input,.rem-tap input{border:0;background:none;color:#000;font-weight:700;width:auto;max-width:7ch;padding:0;appearance:none;-moz-appearance:textfield}
+  .kite-px input{border:0;background:none;color:#000;font-weight:700;width:auto;max-width:7ch;padding:0;appearance:none;-moz-appearance:textfield}
   .kite-px input::-webkit-inner-spin-button{display:none}
   .kite-row .kite-left input,.kite-left input{border:0;background:none;color:#000;font-weight:700;width:auto;padding:0;appearance:none}
   .blk-top,.tg,.stamp,.done,.term,.kite-left{font-size:9pt}
@@ -218,7 +232,7 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
   </div>
   <h1>🔀 Chart <span class="draft">Draft</span></h1>
   <div class="sumbar">
-    <div class="tile big kites"><div class="k">Active Kites</div><div class="v" id="sumKites">0</div><div class="d" id="sumKitesSub">0 contracts</div></div>
+    <div class="tile big kites"><div class="k">Open Now</div><div class="v" id="sumKites">0</div><div class="d" id="sumKitesSub">0 positions</div></div>
     <div class="tile big cap"><div class="k">Locked Capital</div><div class="v" id="sumCapital">$0.00</div></div>
     <div class="tile"><div class="k">Locked Block</div><div class="v" id="sumBlock">Not set</div></div>
     <div class="tile"><div class="k">Trades</div><div class="v" id="sumTrades">0 / 2</div><div class="d" id="sumTradesSub">200% cap</div></div>
@@ -233,7 +247,7 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
 </section>
 </main>
 <footer>Apex Book · Chart (draft)</footer>
-<script src="chart.js?v=6"></script>
+<script src="chart.js?v=7"></script>
 <script src="apex-nav.js"></script>
 </body>
 </html>
