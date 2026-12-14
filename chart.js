@@ -1,5 +1,5 @@
 /* Apex Book chart (model 2): one card per trade. Exits (TP / SL) are rows on the card, each with a qty and a price.
-   Presets (TP 100% = 50% of the entry at 2x, TP 300% = 25% at 4x) only quick-fill the exit row. Re-entries are opt-in. */
+   Presets (TP 100% = 50% of the entry at 2x, TP 300% = 25% at 4x, TP 1000% at 11x) only quick-fill the exit row. Re-entries are opt-in. */
 (function(root){
   var STORAGE_KEY='apex-chart-state';
   var TREES=['1','2'];
@@ -44,7 +44,7 @@
     return {tp100:q-kite-tp300,tp300:tp300,kite:kite};
   }
 
-  function targets(price){ return {tp100:price*2,tp300:price*4}; }
+  function targets(price){ return {tp100:price*2,tp300:price*4,tp1000:price*11}; }
   function cost(qty,price){ return round2(qty*price*100); }
 
   function label(tree,idx){ return idx===0?tree:tree+String.fromCharCode(65+idx); }
@@ -223,13 +223,14 @@
     return arr&&arr[idx]?arr[idx]:null;
   }
 
-  /* One-tap presets: they only FILL the exit row. TP 100% = 50% of the entry at 2x, TP 300% = 25% at 4x.
+  /* One-tap presets: they only FILL the exit row. TP 100% = 50% of the entry at 2x, TP 300% = 25% at 4x,
+     TP 1000% = the kite share (25%) at 11x.
      Qty is capped at what is left. */
   function presetFor(b,name){
     var sp=splitQty(b.qty), tg=targets(b.price), left=leftQty(b);
-    var nm=name==='tp300'?'tp300':'tp100';
-    var q=Math.min(left,Math.max(1,nm==='tp300'?sp.tp300:sp.tp100));
-    return {name:nm,qty:left>0?q:0,price:+(nm==='tp300'?tg.tp300:tg.tp100).toFixed(4)};
+    var nm=name==='tp1000'?'tp1000':name==='tp300'?'tp300':'tp100';
+    var q=Math.min(left,Math.max(1,nm==='tp1000'?sp.kite:nm==='tp300'?sp.tp300:sp.tp100));
+    return {name:nm,qty:left>0?q:0,price:+tg[nm].toFixed(4)};
   }
 
   /* Sell some/all of what is left: kind 'tp' or 'sl' (the old 'sell' means tp). Qty blank = all left,
@@ -255,7 +256,7 @@
     snapshot(state);
     if(!Array.isArray(b.exits)) b.exits=[];
     var row={kind:kind,qty:qty,price:price,t:stamp(now)};
-    if(preset==='tp100'||preset==='tp300') row.preset=preset;
+    if(preset==='tp100'||preset==='tp300'||preset==='tp1000') row.preset=preset;
     b.exits.push(row);
     var rest=leftQty(b);
     if(rest<=0){ b.done=true; if(b.t) b.t.done=stamp(now); }
@@ -588,12 +589,13 @@
     }
     var d=ui.draft[key]||{};
     var qv=d.qty!=null&&/^\d+$/.test(String(d.qty))&&+d.qty>=1&&+d.qty<=left?d.qty:left;
-    var p1=presetFor(b,'tp100'), p3=presetFor(b,'tp300');
+    var p1=presetFor(b,'tp100'), p3=presetFor(b,'tp300'), p10=presetFor(b,'tp1000');
     function used(n){ return exs.some(function(x){ return x.preset===n; }); }
     h+='<div class="left-line"><b class="left-n" data-left>'+left+' left</b><span class="left-of">of '+b.qty+'</span></div>';
     h+='<div class="chips" role="group" aria-label="Quick fill">'+
        '<button type="button" class="chip'+(used('tp100')?' used':'')+'" data-action="preset" data-p="tp100" data-t="'+tree+'" data-i="'+idx+'">TP 100% <small>×'+p1.qty+' @ '+formatPrice(p1.price)+'</small></button>'+
-       '<button type="button" class="chip'+(used('tp300')?' used':'')+'" data-action="preset" data-p="tp300" data-t="'+tree+'" data-i="'+idx+'">TP 300% <small>×'+p3.qty+' @ '+formatPrice(p3.price)+'</small></button></div>';
+       '<button type="button" class="chip'+(used('tp300')?' used':'')+'" data-action="preset" data-p="tp300" data-t="'+tree+'" data-i="'+idx+'">TP 300% <small>×'+p3.qty+' @ '+formatPrice(p3.price)+'</small></button>'+
+       '<button type="button" class="chip'+(used('tp1000')?' used':'')+'" data-action="preset" data-p="tp1000" data-t="'+tree+'" data-i="'+idx+'">TP 1000% <small>×'+p10.qty+' @ '+formatPrice(p10.price)+'</small></button></div>';
     h+='<div class="kite-row exit-row">'+
        '<label class="kite-px">Qty <input type="text" inputmode="numeric" maxlength="4" data-exqty data-t="'+tree+'" data-i="'+idx+'" value="'+qv+'" aria-label="Contracts to exit"></label>'+
        '<label class="kite-px">Exit $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Price" data-expx data-t="'+tree+'" data-i="'+idx+'" value="'+(d.px==null?'':esc(d.px))+'" aria-label="Exit price"></label></div>';

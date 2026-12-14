@@ -16,7 +16,7 @@
 <meta name="application-name" content="Apex Book">
 <link rel="stylesheet" href="apex.css">
 <title>Calculator — Apex Book</title>
-<meta name="description" content="Apex Book option calculator: contract quantity × price × 100, TP 100% / TP 300% targets, and a two-contract kite or sold tracker.">
+<meta name="description" content="Apex Book option calculator: contract quantity × price × 100, TP 100% / TP 300% / TP 1000% targets, and a two-contract kite or sold tracker.">
 <style>
 :root{--bg:#0e0f0c;--panel:#121826;--panel2:#182032;--line:#263048;--text:#e6ebf5;--muted:#8a96ad;--accent:#4f8cff;--green:#22c55e;--red:#ef4444;--amber:#f59e0b;--purple:#a78bfa}
 *{box-sizing:border-box}
@@ -95,7 +95,7 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
 <main>
 <section class="card" id="calculator">
   <h1>🧮 Option Calculator</h1>
-  <p class="sub">Quantity × price × 100 (one contract = 100 shares). Targets follow the playbook: TP 100% is price × 2, TP 300% is price × 4. The two remaining contracts can be marked <b>Kite</b> or <b>Sold</b> — same “rest kite” idea as Kite Management. All figures stay in this browser.</p>
+  <p class="sub">Quantity × price × 100 (one contract = 100 shares). Targets follow the playbook: TP 100% is price × 2, TP 300% is price × 4, TP 1000% is price × 11. The two remaining contracts can be marked <b>Kite</b> or <b>Sold</b> — same “rest kite” idea as Kite Management. All figures stay in this browser.</p>
 
   <div class="grid">
     <div>
@@ -129,6 +129,11 @@ footer{text-align:center;color:var(--muted);font-size:.82rem;padding:20px}
       <div class="k">TP 300% · price × 4</div>
       <div class="v" id="tp300Price">—</div>
       <div class="d" id="tp300Detail"></div>
+    </div>
+    <div class="stat tp">
+      <div class="k">TP 1000% · price × 11</div>
+      <div class="v" id="tp1000Price">—</div>
+      <div class="d" id="tp1000Detail"></div>
     </div>
   </div>
 </section>

@@ -43,6 +43,7 @@
     var total=(hasQ && hasP) ? q*p*MULTIPLIER : null;
     var tp100=hasP ? p*2 : null;
     var tp300=hasP ? p*4 : null;
+    var tp1000=hasP ? p*11 : null;
     return {
       qty:hasQ?q:null,
       price:hasP?p:null,
@@ -52,7 +53,10 @@
       tp100Per:fin(hasP?tp100*MULTIPLIER:null),
       tp100Total:fin(hasQ && hasP?q*tp100*MULTIPLIER:null),
       tp300Per:fin(hasP?tp300*MULTIPLIER:null),
-      tp300Total:fin(hasQ && hasP?q*tp300*MULTIPLIER:null)
+      tp300Total:fin(hasQ && hasP?q*tp300*MULTIPLIER:null),
+      tp1000:fin(tp1000),
+      tp1000Per:fin(hasP?tp1000*MULTIPLIER:null),
+      tp1000Total:fin(hasQ && hasP?q*tp1000*MULTIPLIER:null)
     };
   }
 
@@ -194,6 +198,8 @@
     setText('tp300Price', formatPrice(out.tp300));
     setText('tp100Detail', detailLine(out.tp100Per, out.tp100Total));
     setText('tp300Detail', detailLine(out.tp300Per, out.tp300Total));
+    setText('tp1000Price', formatPrice(out.tp1000));
+    setText('tp1000Detail', detailLine(out.tp1000Per, out.tp1000Total));
 
     var q=out.qty;
     document.querySelectorAll('[data-quick-qty]').forEach(function(btn){
