@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Morning Brief: QQQ/SPY 0DTE option walls, macro + earnings calendar, gamma squeeze scanner.
-Free public data only (options: CBOE delayed -> Nasdaq -> Yahoo; prices Yahoo via yfinance, ForexFactory weekly JSON, Nasdaq earnings API). No secrets.
+Free public data only (options: Yahoo -> CBOE delayed -> Nasdaq; prices Yahoo via yfinance, ForexFactory weekly JSON, Nasdaq earnings API). No secrets.
 Writes data/brief/latest.json and data/brief/YYYY-MM-DD.json. OI is prior-day; prices delayed."""
 import json, os, sys, time, math, datetime, zoneinfo, urllib.request, traceback, socket
 import yfinance as yf
@@ -8,10 +8,12 @@ socket.setdefaulttimeout(30)
 ET = zoneinfo.ZoneInfo('America/New_York')
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 OUT = os.path.join(ROOT, 'data', 'brief')
-T0 = time.time(); HARD = 10 * 60; BUDGET = 8 * 60  # scanner cap; whole run should stay under ~10 min
+T0 = time.time(); HARD = 5 * 60; BUDGET = 4 * 60  # whole-run caps
+SCANNER_CAP = 150  # max seconds spent in the squeeze scanner
 UA = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36',
       'Accept': 'application/json, text/plain, */*'}
 errors = []
+dead_sources = set()  # sources that failed with a transport error (403, timeout, curl exit 92, HTTP 000...) this run
 BACKOFF = (5, 10, 20, 30)
 
 def _nan_to_none(o):
@@ -39,8 +41,14 @@ def retry(fn, tries=5, backoff=BACKOFF, what='fetch'):
             if is_forbidden(e): raise
             if i < tries - 1: time.sleep(backoff[min(i, len(backoff) - 1)])
     raise last
-def get_json(u, h=UA, tries=3):
-    return retry(lambda: json.load(urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=30)), tries=tries, what=u.split('/')[2] if '://' in u else 'get_json')
+def get_json(u, h=UA, tries=3, timeout=30):
+    return retry(lambda: json.load(urllib.request.urlopen(urllib.request.Request(u, headers=h), timeout=timeout)), tries=tries, what=u.split('/')[2] if '://' in u else 'get_json')
+_TRANSPORT = ('403', 'forbidden', 'http error 401', 'timed out', 'timeout', 'exit 92', 'exit 28', 'exit 7', 'exit 35',
+              'exit 56', 'exit 6', 'http 000', 'connection', 'internal_error', 'reset by peer', 'name resolution')
+def is_transport_dead(e):
+    """Connection-level failure: the source is down or blocked, so retrying it later in this run only wastes time."""
+    s = f'{getattr(e, "code", "")} {e}'.lower()
+    return any(k in s for k in _TRANSPORT)
 def num(x, d=0.0):
     try:
         x = float(x); return d if math.isnan(x) else x
@@ -132,14 +140,20 @@ def prev_walls(sym):
         b = json.load(open(os.path.join(OUT, 'latest.json')))
         return next((w for w in b.get('walls', []) if w.get('sym') == sym), None)
     except Exception: return None
-def fetch_checked(sym, prev, tries=5, backoff=BACKOFF):
-    """walls() with retries (CBOE -> Nasdaq -> Yahoo). First clean source wins.
+SRC_TRIES = {'yahoo': 2, 'cboe': 1, 'nasdaq': 1}  # a dead backup source must never burn minutes of backoff
+def fetch_checked(sym, prev, tries=None, backoff=(3,)):
+    """walls() with retries (Yahoo -> CBOE -> Nasdaq). First clean source wins.
     Far/missing flip is allowed through. Returns (walls, fatal-reasons-or-[]).
-    A 403/forbidden on a source skips the rest of that source's retries."""
+    A transport failure (403, timeout, curl exit 92, HTTP 000) marks the source dead for the rest of the run."""
     usable, allbad, soft_keep = None, [], None
     for src in SOURCES:
+        if src in dead_sources:
+            print(f'{sym} [{src}] skipped (failed earlier this run)')
+            allbad.append(f'{SRC_LABEL[src]}: skipped (failed earlier this run)')
+            continue
+        n = tries or SRC_TRIES.get(src, 1)
         last_bad = []
-        for i in range(tries):
+        for i in range(n):
             try:
                 _TCACHE.pop((sym, src), None)
                 w1 = walls(sym, 0, src)
@@ -155,11 +169,12 @@ def fetch_checked(sym, prev, tries=5, backoff=BACKOFF):
                 last_bad = fatal
             except Exception as e:
                 last_bad = [f'walls {sym}: {e}']
-                if is_forbidden(e):
-                    print(f'{sym} [{src}] skipped (forbidden):', e)
+                if is_transport_dead(e):
+                    dead_sources.add(src)
+                    print(f'{sym} [{src}] skipped (transport failure, marked dead for this run):', e)
                     break
-            print(f'{sym} [{src}] try {i + 1}/{tries}:', last_bad)
-            if i < tries - 1: time.sleep(backoff[min(i, len(backoff) - 1)])
+            print(f'{sym} [{src}] try {i + 1}/{n}:', last_bad)
+            if i < n - 1: time.sleep(backoff[min(i, len(backoff) - 1)])
         allbad.append(f"{SRC_LABEL[src]}: " + '; '.join(last_bad or ['failed']))
     if usable and not chain_fatal(usable):
         return usable, []
@@ -176,9 +191,9 @@ def label_walls(w):
 import re, subprocess
 import pandas as pd
 SRC_LABEL = {'cboe': 'CBOE delayed 15-min', 'nasdaq': 'Nasdaq.com delayed', 'yahoo': 'Yahoo Finance (yfinance)'}
-SOURCES = ('cboe', 'nasdaq', 'yahoo')
+SOURCES = ('yahoo', 'cboe', 'nasdaq')
 def curl_json(u):
-    r = subprocess.run(['curl', '-sL', '--fail', '--max-time', '30', '-A', UA['User-Agent'], '-H', 'Accept: application/json',
+    r = subprocess.run(['curl', '-sL', '--fail', '--max-time', '15', '--connect-timeout', '8', '-A', UA['User-Agent'], '-H', 'Accept: application/json',
                         '-w', '\nHTTP_CODE:%{http_code}', u], capture_output=True)
     raw = (r.stdout or b'').decode('utf-8', 'replace')
     err = (r.stderr or b'').decode('utf-8', 'replace')[:200]
@@ -391,12 +406,16 @@ def macro(days):
 BIG = set('AAPL MSFT NVDA AMZN META GOOGL GOOG AVGO TSLA COST NFLX AMD PEP ADBE CSCO TMUS QCOM INTC TXN AMGN INTU ISRG CMCSA HON AMAT BKNG LRCX MU PANW ADP SBUX GILD MDLZ ADI REGN VRTX KLAC ASML MELI PYPL SNPS CDNS CRWD MAR ORLY CTAS ABNB PDD ARM PLTR JPM BAC WFC GS MS C V MA UNH JNJ XOM CVX WMT HD PG KO DIS BA CAT GE IBM ORCL CRM NOW UBER LLY ABT TMO MCD NKE T VZ SMCI COIN SHOP SNOW MSTR'.split())
 def earnings(days):
     out = []; ok = False
+    if 'nasdaq' in dead_sources:
+        errors.append('Nasdaq earnings skipped: Nasdaq failed earlier this run'); return None
     for d in days:
         try:
-            j = get_json(f'https://api.nasdaq.com/api/calendar/earnings?date={d}')
+            j = get_json(f'https://api.nasdaq.com/api/calendar/earnings?date={d}', tries=1, timeout=10)
             rows = (j.get('data') or {}).get('rows') or []; ok = True
         except Exception as e:
-            errors.append(f'Nasdaq earnings {d}: {e}'); continue
+            errors.append(f'Nasdaq earnings {d}: {e}')
+            if is_transport_dead(e): dead_sources.add('nasdaq'); break
+            continue
         for r in rows:
             mc = num(str(r.get('marketCap', '0')).replace('$', '').replace(',', ''))
             sym = r.get('symbol', '')
@@ -779,6 +798,39 @@ RULES = ['No trades 9:30–10:00 AM ET: wait for confirmation (5-minute close tr
          'TP1 +100%, TP2 +300%, rest kite; hard stop 3:30 PM ET']
 DISCL = 'Mechanical output from delayed free data. Not financial advice.'
 
+def plan_ok(brief):
+    st = brief.get('strategy') or {}
+    a, b_ = st.get('A') or {}, st.get('B') or {}
+    return (st.get('bias') in ('CALL', 'PUT', 'NEUTRAL') and a.get('entry') not in (None, '', 'n/a')
+            and b_.get('entry') not in (None, '', 'n/a') and bool(st.get('invalidation')) and bool(st.get('plan'))
+            and not st.get('data_incomplete') and 'DATA INCOMPLETE' not in str(st.get('plan') or ''))
+
+def refuse(brief):
+    print('Refusing to publish incomplete strategy (no latest.json write).', file=sys.stderr)
+    print(json.dumps({'strategy': brief.get('strategy') or {}, 'errors': errors}, default=str)[:2000], file=sys.stderr)
+    print('elapsed', round(time.time() - T0), 's')
+    sys.exit(1)
+
+def write_brief(brief, now, today):
+    """Write brief files + site stamp. Never writes unless plan_ok."""
+    if not plan_ok(brief):
+        refuse(brief)
+    os.makedirs(OUT, exist_ok=True)
+    for f in ('latest.json', f'{today.isoformat()}.json'):
+        json.dump(_nan_to_none(brief), open(os.path.join(OUT, f), 'w'), separators=(',', ':'), allow_nan=False)
+    # Site-wide last-updated stamp (America/Toronto / ET display)
+    months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
+    ampm = 'AM' if now.hour < 12 else 'PM'
+    h12 = now.hour % 12 or 12
+    stamp = {
+        'iso': now.isoformat(timespec='minutes'),
+        'label': f'Updated {months[now.month-1]} {now.day}, {now.year} · {h12}:{now.minute:02d} {ampm} ET',
+        'source': 'morning-brief',
+        'date': today.isoformat(),
+    }
+    json.dump(stamp, open(os.path.join(ROOT, 'data', 'updated.json'), 'w'), separators=(',', ':'))
+    return stamp
+
 def main():
     now = datetime.datetime.now(ET); today = now.date()
     nxt = today + datetime.timedelta(days=1)
@@ -815,11 +867,18 @@ def main():
     try:
         w1 = None
         try:
-            w1 = retry(lambda: walls('QQQ', 1, w0.get('options_src', 'yahoo')), tries=3, what='QQQ 1DTE')
+            src1 = w0.get('options_src', 'yahoo')
+            if src1 in dead_sources: src1 = next((x for x in SOURCES if x not in dead_sources), 'yahoo')
+            w1 = retry(lambda: walls('QQQ', 1, src1), tries=2, backoff=(3,), what='QQQ 1DTE')
         except Exception as e: errors.append(f'walls QQQ 1DTE: {e}')
         if w1: brief['qqq_1dte'] = {k: w1.get(k) for k in ('expiry', 'call_wall_oi', 'call_wall_gamma', 'put_wall_oi', 'put_wall_gamma', 'gamma_flip', 'max_pain', 'net_gex_sign', 'straddle', 'range_lo', 'range_hi')}
         brief['strategy'] = strategy(w0, w1)
     except Exception as e: errors.append(f'strategy: {e}'); traceback.print_exc()
+    if not plan_ok(brief):
+        refuse(brief)
+    brief['errors'] = list(errors)
+    write_brief(brief, now, today)
+    print(f'plan published early at {round(time.time() - T0)} s; continuing with calendar + scanner')
     r = nq_ratio()
     if r: brief['nq_ratio'] = r
     brief['macro'] = macro(days)
@@ -828,8 +887,10 @@ def main():
     for s in watchlist() + screener_syms() + BASE:
         if s not in uni: uni.append(s)
     res = []; scanned = 0
+    scan_t0 = time.time()
     for s in uni:
-        if time.time() - T0 > min(BUDGET, HARD - 30): errors.append(f'scanner stopped at time budget after {scanned} names'); break
+        if time.time() - scan_t0 > SCANNER_CAP or time.time() - T0 > min(BUDGET, HARD - 30):
+            errors.append(f'scanner stopped at time budget after {scanned} names'); break
         try:
             x = scan_one(s); scanned += 1
             if x: res.append(x)
@@ -838,30 +899,9 @@ def main():
     res.sort(key=lambda x: -x['score'])
     brief['squeeze'] = {'scanned': scanned, 'universe': len(uni), 'top': res[:10]} if res else None
     brief['errors'] = errors
-    st = brief.get('strategy') or {}
-    a, b_ = st.get('A') or {}, st.get('B') or {}
-    plan_ok = (st.get('bias') in ('CALL', 'PUT', 'NEUTRAL') and a.get('entry') not in (None, '', 'n/a')
-               and b_.get('entry') not in (None, '', 'n/a') and st.get('invalidation') and st.get('plan')
-               and not st.get('data_incomplete') and 'DATA INCOMPLETE' not in str(st.get('plan') or ''))
-    if not plan_ok:
-        print('Refusing to publish incomplete strategy (no latest.json write).', file=sys.stderr)
-        print(json.dumps({'strategy': st, 'errors': errors}, default=str)[:2000], file=sys.stderr)
-        print('elapsed', round(time.time() - T0), 's')
-        sys.exit(1)
-    os.makedirs(OUT, exist_ok=True)
-    for f in ('latest.json', f'{today.isoformat()}.json'):
-        json.dump(_nan_to_none(brief), open(os.path.join(OUT, f), 'w'), separators=(',', ':'), allow_nan=False)
-    # Site-wide last-updated stamp (America/Toronto / ET display)
-    months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
-    ampm = 'AM' if now.hour < 12 else 'PM'
-    h12 = now.hour % 12 or 12
-    stamp = {
-        'iso': now.isoformat(timespec='minutes'),
-        'label': f'Updated {months[now.month-1]} {now.day}, {now.year} · {h12}:{now.minute:02d} {ampm} ET',
-        'source': 'morning-brief',
-        'date': today.isoformat(),
-    }
-    json.dump(stamp, open(os.path.join(ROOT, 'data', 'updated.json'), 'w'), separators=(',', ':'))
+    if not plan_ok(brief):
+        refuse(brief)
+    stamp = write_brief(brief, now, today)
     print(json.dumps({k: brief[k] for k in ('strategy', 'errors')}, indent=1)[:3000])
     print('elapsed', round(time.time() - T0), 's')
     print('updated', stamp['label'])
