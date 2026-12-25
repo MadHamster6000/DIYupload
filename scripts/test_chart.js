@@ -55,7 +55,7 @@ assert.ok(/id="printBtn"[^>]*>🖨️ Print</.test(ch) && /id="resetBtn"/.test(c
 assert.ok(/@page\{size:letter;margin:0\.5in\}/.test(ch) && /@media print/.test(ch), 'print css');
 assert.ok(/header\.top,\.tabbar/.test(ch) && /id="printHead"/.test(ch) && /data-print-date/.test(ch), 'print header');
 assert.ok(/root\.print\(\)/.test(js) && /apex-chart-state/.test(js), 'print + storage');
-assert.ok(/chart\.js\?v=7/.test(ch), 'cache-bust chart.js?v=7');
+assert.ok(/chart\.js\?v=8/.test(ch), 'cache-bust chart.js?v=8');
 assert.ok(/#0e0f0c/.test(ch) && /--bg:#0e0f0c/.test(ch), 'dark palette');
 assert.ok(/\.chip\b/.test(ch) && /\.xrow/.test(ch) && /\.left-n/.test(ch) && /\.exit-acts button\{min-height:52px/.test(ch), 'exit row / chip / big tap target styles');
 assert.ok(/@media print[\s\S]*\.chips/.test(ch), 'chips hidden in print');
@@ -327,7 +327,7 @@ for (const gone of ['data-remqty', 'data-split100', 'data-kite ', 'Kite · OK', 
     assert.ok(html.includes(needle), 'render has ' + needle);
   for (const gone of ['data-remqty', 'data-action="tp100"', 'data-action="dead"', 'No TP / SL', 'Kite'])
     assert.ok(!html.includes(gone), 'render has no ' + gone);
-  assert.ok(html.includes('data-exqty data-t="1" data-i="0" value="4"'), 'qty defaults to what is left');
+  assert.ok(html.includes('data-exqty data-t="1" data-i="0" value="2"'), 'qty defaults to 50% of what is left');
   eq(els.sumKites.textContent, 4, 'tile shows open contracts'); eq(els.sumKitesSub.textContent, '1 position', 'tile positions');
 
   const inputs = {qty: {value: '4'}, px: {value: ''}};
@@ -353,6 +353,40 @@ for (const gone of ['data-remqty', 'data-split100', 'data-kite ', 'Kite · OK', 
   boot(); assert.ok(els.trees.innerHTML.includes('✓ Finished'), 'reload keeps it'); eq(JSON.parse(store['apex-chart-state']).m, 2, 'saved as model 2');
   // undo button on the card removes the last exit row
   click('undo-block'); eq(saved().done, false, 'undo reopens'); eq(saved().exits.length, 2, 'last exit row removed'); assert.ok(els.trees.innerHTML.includes('2 left'), '2 left again');
+}
+
+
+// ---- Fast entry defaults and 50%-of-remaining exit qty ----
+{
+  assert.deepStrictEqual(C.QUICK_QTY, [4, 8, 12, 16, 20], 'QUICK_QTY includes 12');
+  eq(C.halfRemainingQty(8), 4, 'half of 8');
+  eq(C.halfRemainingQty(4), 2, 'half of 4');
+  eq(C.halfRemainingQty(3), 1, 'half of 3 floors to 1');
+  eq(C.halfRemainingQty(1), 1, 'half of 1 stays 1');
+  eq(C.halfRemainingQty(0), 0, 'nothing left');
+  eq(C.nudgePrice('0.20', 0.05), '0.25', 'price +0.05');
+  eq(C.nudgePrice('0.20', -0.05), '0.15', 'price -0.05');
+  eq(C.nudgePrice('0.20', 0.01), '0.21', 'price +0.01');
+  eq(C.nudgePrice('0.01', -0.05), '0.01', 'price floor 0.01');
+  eq(C.nudgePrice('', 0.05), '0.25', 'blank price starts at 0.20');
+  eq(C.defaultTradeName(670, 'call'), 'QQQ 670 call', 'default call name');
+  eq(C.defaultTradeName(670, 'put'), 'QQQ 670 put', 'default put name');
+  eq(C.nudgeStrike('QQQ 670 call', 5, 'call'), 'QQQ 675 call', 'strike +5 keeps call');
+  eq(C.nudgeStrike('QQQ 670 call', -1, 'call'), 'QQQ 669 call', 'strike -1');
+  eq(C.nudgeStrike('QQQ 670 put', -5, 'put'), 'QQQ 665 put', 'strike -5 keeps put');
+  eq(C.nudgeStrike('QQQ 670 call', 1, 'put'), 'QQQ 671 put', 'strike nudge follows active side');
+  eq(C.nudgeQty('8', 4, null), 12, 'qty +4');
+  eq(C.nudgeQty('8', -4, null), 4, 'qty -4');
+  eq(C.nudgeQty('4', -4, null), 4, 'qty min 4');
+  eq(C.nudgeQty('8', 4, 8), 8, 'qty capped at locked block');
+  eq(C.nudgeQty('', 4, 8), 8, 'blank qty uses locked block');
+  eq(C.spotStrikeFromBrief({strategy: {spot: 679.7}}), 680, 'brief spot rounds');
+  eq(C.spotStrikeFromBrief({walls: [{sym: 'SPY', spot: 740.1}, {sym: 'QQQ', spot: 681.2}]}), 681, 'QQQ wall spot');
+  eq(C.spotStrikeFromBrief(null), null, 'missing brief');
+  assert.ok(/value="0\.20"/.test(js) && /data-action="price-preset"/.test(js), 'price default and presets');
+  assert.ok(/data-action="strike-nudge"/.test(js) && /QQQ 670 call/.test(js) || /defaultTradeName/.test(js), 'strike default');
+  assert.ok(/data-action="left-half"/.test(js) && /data-action="left-all"/.test(js), 'remaining qty chips');
+  assert.ok(/data-action="qty-nudge"/.test(js), 'qty nudge buttons');
 }
 
 console.log('All chart add-on tests passed.');

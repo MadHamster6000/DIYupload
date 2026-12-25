@@ -3,7 +3,10 @@
 (function(root){
   var STORAGE_KEY='apex-chart-state';
   var TREES=['1','2'];
-  var QUICK_QTY=[4,8,16,20];
+  var QUICK_QTY=[4,8,12,16,20];
+  var PRICE_PRESETS=[0.15,0.20,0.25,0.30];
+  var DEFAULT_PRICE=0.20;
+  var DEFAULT_STRIKE=670;
   var MAX_QTY=9999;
   var HISTORY_MAX=30;
 
@@ -263,6 +266,80 @@
     return {ok:true,kind:kind,qty:qty,left:rest,finished:rest<=0,capped:capped,proceeds:round2(qty*price*100)};
   }
 
+
+  /* Fast entry defaults: price around 0.20, QQQ strike around 670, contracts in steps of 4. */
+  function fmtPriceInput(n){
+    var r=Math.round(n*100)/100;
+    return r.toFixed(2);
+  }
+  function nudgePrice(raw,delta){
+    var n=Number(String(raw==null?'':raw).trim());
+    if(!isFinite(n)||n<=0) n=DEFAULT_PRICE;
+    n=Math.round((n+Number(delta))*100)/100;
+    if(n<0.01) n=0.01;
+    return fmtPriceInput(n);
+  }
+  function sideWord(side){ return side==='put'?'put':'call'; }
+  function defaultTradeName(strike,side){
+    var k=Math.round(Number(strike));
+    if(!isFinite(k)||k<1) k=DEFAULT_STRIKE;
+    return 'QQQ '+k+' '+sideWord(side);
+  }
+  function strikeInName(name){
+    var m=/^(?:QQQ\s+)?(\d{2,5}(?:\.\d{1,2})?)/i.exec(String(name==null?'':name).trim());
+    if(!m){
+      m=/(\d{2,5}(?:\.\d{1,2})?)/.exec(String(name==null?'':name));
+    }
+    return m?Number(m[1]):null;
+  }
+  /* Move the strike inside "QQQ {strike} {call|put}" and keep the current Call/Put. */
+  function nudgeStrike(name,delta,side){
+    var right=sideWord(side);
+    var raw=String(name==null?'':name).trim();
+    var k=strikeInName(raw);
+    if(k==null) k=DEFAULT_STRIKE;
+    k=Math.round(k+Number(delta));
+    if(k<1) k=1;
+    var m=/^(?:QQQ\s+)?(\d{2,5}(?:\.\d{1,2})?)\s*(?:[cp]|calls?|puts?)?\s*$/i.exec(raw);
+    if(m||raw==='') return 'QQQ '+k+' '+right;
+    if(/\d{2,5}(?:\.\d{1,2})?/.test(raw)){
+      return completeOptionName(raw.replace(/\d{2,5}(?:\.\d{1,2})?/, String(k)), side);
+    }
+    return 'QQQ '+k+' '+right;
+  }
+  function nudgeQty(raw,delta,locked){
+    var n=parseInt(String(raw==null?'':raw).trim(),10);
+    var step=Number(delta)||0;
+    if(!isFinite(n)||n<1) n=(locked!=null?locked:4);
+    else n=n+step;
+    var max=locked!=null?locked:MAX_QTY;
+    var min=(locked!=null&&locked<4)?Math.max(1,locked):4;
+    if(n<min) n=min;
+    if(n>max) n=max;
+    if(n<1) n=1;
+    return n;
+  }
+  /* Default exit qty: half of what is still open, at least 1. */
+  function halfRemainingQty(left){
+    var l=Math.floor(Number(left)||0);
+    if(l<=0) return 0;
+    return Math.max(1,Math.floor(l/2));
+  }
+  function spotStrikeFromBrief(data){
+    if(!data||typeof data!=='object') return null;
+    var spot=null;
+    if(data.strategy&&isFinite(+data.strategy.spot)&&+data.strategy.spot>0) spot=+data.strategy.spot;
+    if(spot==null&&Array.isArray(data.walls)){
+      for(var i=0;i<data.walls.length;i++){
+        var w=data.walls[i];
+        if(w&&String(w.sym||'').toUpperCase()==='QQQ'&&isFinite(+w.spot)&&+w.spot>0){ spot=+w.spot; break; }
+      }
+    }
+    if(spot==null) return null;
+    var k=Math.round(spot);
+    return k>=1?k:null;
+  }
+
   /* If the trade-name field is a strike (or QQQ + strike + optional call/put),
      fill "QQQ {strike} {call|put}". Switching side swaps the word and never doubles it. */
   function completeOptionName(text,side){
@@ -498,7 +575,9 @@
     exitsOf:exitsOf,soldQty:soldQty,leftQty:leftQty,exitProceeds:exitProceeds,hasTp:hasTp,hasSl:hasSl,blockStatus:blockStatus,
     blockLocked:blockLocked,kiteValue:kiteValue,presetFor:presetFor,addExit:addExit,
     derive:derive,canAdd:canAdd,reentryBlocked:reentryBlocked,maxQtyAllowed:maxQtyAllowed,addEntry:addEntry,
-    completeOptionName:completeOptionName,setCurrentPrice:setCurrentPrice,setTime:setTime,parseTimeText:parseTimeText,
+    completeOptionName:completeOptionName,nudgePrice:nudgePrice,nudgeStrike:nudgeStrike,nudgeQty:nudgeQty,
+    halfRemainingQty:halfRemainingQty,defaultTradeName:defaultTradeName,spotStrikeFromBrief:spotStrikeFromBrief,
+    PRICE_PRESETS:PRICE_PRESETS,DEFAULT_PRICE:DEFAULT_PRICE,DEFAULT_STRIKE:DEFAULT_STRIKE,setCurrentPrice:setCurrentPrice,setTime:setTime,parseTimeText:parseTimeText,
     setName:setName,setBlockName:setBlockName,undo:undo,undoBlock:undoBlock,canUndoBlock:canUndoBlock,load:load,save:save,
     migrateBlock:migrateBlock,
     parsePrice:parsePrice,parseQty:parseQty,
@@ -506,7 +585,7 @@
   };
 
   /* ---------- UI ---------- */
-  var state, ui={form:null,msg:'',draft:{}};
+  var state, ui={form:null,msg:'',draft:{},strike:670,nameTouched:false};
 
   function $(id){ return document.getElementById(id); }
   function persist(){ save(root.localStorage,state); }
@@ -546,19 +625,40 @@
   function formHtml(tree,idx){
     var locked=lockedSize(state), max=maxQtyAllowed(state);
     var lab=label(tree,idx);
-    var qtyVal=locked!=null?locked:'';
+    var qtyVal=locked!=null?locked:'4';
     var quick=QUICK_QTY.map(function(q){
       var off=locked!=null&&q>locked;
       return '<button type="button" data-action="quick" data-q="'+q+'"'+(off?' disabled':'')+'>'+q+'</button>';
     }).join('');
+    var prices=PRICE_PRESETS.map(function(p){
+      return '<button type="button" data-action="price-preset" data-p="'+fmtPriceInput(p)+'">'+fmtPriceInput(p)+'</button>';
+    }).join('');
+    var nameVal=defaultTradeName(ui.strike||DEFAULT_STRIKE,'call');
     return '<form class="entry-form" data-form="'+tree+'" data-side="call" autocomplete="off">'+
       '<div class="ef-title">'+(idx>0?'Re-entry ':'Entry ')+esc(lab)+'</div>'+
-      '<input class="tname" name="tname" type="text" maxlength="80" placeholder="Trade name (e.g. 670, then tap Call or Put)" aria-label="Trade name">'+
+      '<input class="tname" name="tname" type="text" maxlength="80" value="'+esc(nameVal)+'" placeholder="Trade name (e.g. 670, then tap Call or Put)" aria-label="Trade name">'+
+      '<div class="prow" role="group" aria-label="Strike nudge">'+
+        '<button type="button" data-action="strike-nudge" data-d="-5">−5</button>'+
+        '<button type="button" data-action="strike-nudge" data-d="-1">−1</button>'+
+        '<button type="button" data-action="strike-nudge" data-d="1">+1</button>'+
+        '<button type="button" data-action="strike-nudge" data-d="5">+5</button>'+
+      '</div>'+
       '<div class="side-row" role="group" aria-label="QQQ side"><button type="button" class="on call" data-action="side" data-s="call">QQQ Call</button><button type="button" class="put" data-action="side" data-s="put">QQQ Put</button></div>'+
-      '<label>Entry price<input name="price" type="text" inputmode="decimal" placeholder="0.20" aria-label="Entry price"></label>'+
+      '<label>Entry price<input name="price" type="text" inputmode="decimal" value="0.20" placeholder="0.20" aria-label="Entry price"></label>'+
+      '<div class="prow" role="group" aria-label="Price presets">'+prices+'</div>'+
+      '<div class="prow" role="group" aria-label="Price nudge">'+
+        '<button type="button" data-action="price-nudge" data-d="-0.05">−0.05</button>'+
+        '<button type="button" data-action="price-nudge" data-d="-0.01">−0.01</button>'+
+        '<button type="button" data-action="price-nudge" data-d="0.01">+0.01</button>'+
+        '<button type="button" data-action="price-nudge" data-d="0.05">+0.05</button>'+
+      '</div>'+
       '<div class="hint">$0.01–$0.50 · no add below average</div>'+
       '<label>Contracts<input name="qty" type="text" inputmode="numeric" maxlength="4" value="'+qtyVal+'" placeholder="e.g. 8" aria-label="Contracts"></label>'+
       '<div class="qrow">'+quick+'</div>'+
+      '<div class="qrow qty-nudge">'+
+        '<button type="button" data-action="qty-nudge" data-d="-4">−4</button>'+
+        '<button type="button" data-action="qty-nudge" data-d="4">+4</button>'+
+      '</div>'+
       (locked!=null?'<div class="hint">Max '+max+' (day block)</div>':'')+
       '<div class="err" data-err>'+esc(ui.msg||'')+'</div>'+
       '<div class="ef-btns"><button type="submit" class="primary">Add</button><button type="button" data-action="cancel">Cancel</button></div>'+
@@ -588,7 +688,8 @@
       return h+'</div>';
     }
     var d=ui.draft[key]||{};
-    var qv=d.qty!=null&&/^\d+$/.test(String(d.qty))&&+d.qty>=1&&+d.qty<=left?d.qty:left;
+    var half=halfRemainingQty(left);
+    var qv=d.qty!=null&&/^\d+$/.test(String(d.qty))&&+d.qty>=1&&+d.qty<=left?d.qty:half;
     var p1=presetFor(b,'tp100'), p3=presetFor(b,'tp300'), p10=presetFor(b,'tp1000');
     function used(n){ return exs.some(function(x){ return x.preset===n; }); }
     h+='<div class="left-line"><b class="left-n" data-left>'+left+' left</b><span class="left-of">of '+b.qty+'</span></div>';
@@ -596,6 +697,9 @@
        '<button type="button" class="chip'+(used('tp100')?' used':'')+'" data-action="preset" data-p="tp100" data-t="'+tree+'" data-i="'+idx+'">TP 100% <small>×'+p1.qty+' @ '+formatPrice(p1.price)+'</small></button>'+
        '<button type="button" class="chip'+(used('tp300')?' used':'')+'" data-action="preset" data-p="tp300" data-t="'+tree+'" data-i="'+idx+'">TP 300% <small>×'+p3.qty+' @ '+formatPrice(p3.price)+'</small></button>'+
        '<button type="button" class="chip'+(used('tp1000')?' used':'')+'" data-action="preset" data-p="tp1000" data-t="'+tree+'" data-i="'+idx+'">TP 1000% <small>×'+p10.qty+' @ '+formatPrice(p10.price)+'</small></button></div>';
+    h+='<div class="qrow left-chips" role="group" aria-label="Remaining quantity">'+
+       '<button type="button" data-action="left-half" data-t="'+tree+'" data-i="'+idx+'">50% (×'+half+')</button>'+
+       '<button type="button" data-action="left-all" data-t="'+tree+'" data-i="'+idx+'">All (×'+left+')</button></div>';
     h+='<div class="kite-row exit-row">'+
        '<label class="kite-px">Qty <input type="text" inputmode="numeric" maxlength="4" data-exqty data-t="'+tree+'" data-i="'+idx+'" value="'+qv+'" aria-label="Contracts to exit"></label>'+
        '<label class="kite-px">Exit $ <input type="number" inputmode="decimal" step="0.01" min="0" placeholder="Price" data-expx data-t="'+tree+'" data-i="'+idx+'" value="'+(d.px==null?'':esc(d.px))+'" aria-label="Exit price"></label></div>';
@@ -638,16 +742,37 @@
 
   function render(){ renderSummary(); renderTrees(); }
 
+
+  function loadBriefStrike(){
+    if(typeof fetch!=='function') return;
+    fetch('data/brief/latest.json',{cache:'no-store'}).then(function(res){
+      return res&&res.ok?res.json():null;
+    }).then(function(data){
+      var k=spotStrikeFromBrief(data);
+      if(k==null) return;
+      ui.strike=k;
+      if(ui.nameTouched) return;
+      var f=document.querySelector('.entry-form');
+      if(!f||!f.elements||!f.elements.tname) return;
+      var side=f.getAttribute('data-side');
+      var cur=String(f.elements.tname.value||'').trim();
+      if(cur===''||/^QQQ\s+\d+(?:\.\d+)?\s+(call|put)$/i.test(cur)){
+        f.elements.tname.value=defaultTradeName(k, side);
+      }
+    }).catch(function(){});
+  }
+
   function bind(){
     if(!$('trees')) return;
     state=load(root.localStorage);
     render();
+    loadBriefStrike();
 
     $('trees').addEventListener('click',function(e){
       var btn=e.target.closest('button[data-action]');
       if(!btn) return;
       var a=btn.getAttribute('data-action'), t=btn.getAttribute('data-t'), i=+btn.getAttribute('data-i');
-      if(a==='open'){ ui.form=t+':'+i; ui.msg=''; ui.focus=true; renderTrees(); return; }
+      if(a==='open'){ ui.form=t+':'+i; ui.msg=''; ui.focus=true; ui.nameTouched=false; renderTrees(); return; }
       if(a==='cancel'){ ui.form=null; ui.msg=''; renderTrees(); return; }
       if(a==='side'){
         var fm=btn.closest('form'), sd=btn.getAttribute('data-s');
@@ -663,6 +788,35 @@
       }
       if(a==='quick'){
         var f=btn.closest('form'); f.elements.qty.value=btn.getAttribute('data-q'); return;
+      }
+      if(a==='qty-nudge'){
+        var fq=btn.closest('form');
+        fq.elements.qty.value=String(nudgeQty(fq.elements.qty.value, +btn.getAttribute('data-d'), lockedSize(state)));
+        return;
+      }
+      if(a==='price-preset'){
+        var fp=btn.closest('form'); fp.elements.price.value=btn.getAttribute('data-p'); return;
+      }
+      if(a==='price-nudge'){
+        var fn=btn.closest('form');
+        fn.elements.price.value=nudgePrice(fn.elements.price.value, +btn.getAttribute('data-d'));
+        return;
+      }
+      if(a==='strike-nudge'){
+        var fs=btn.closest('form');
+        if(fs.elements.tname) fs.elements.tname.value=nudgeStrike(fs.elements.tname.value, +btn.getAttribute('data-d'), fs.getAttribute('data-side'));
+        ui.nameTouched=true;
+        return;
+      }
+      if(a==='left-half'||a==='left-all'){
+        var card=getBlock(state,t,i), leftNow=card?leftQty(card):0;
+        var stageL=btn.closest('.stage');
+        var xqL=stageL&&stageL.querySelector('input[data-exqty]');
+        var qset=a==='left-all'?leftNow:halfRemainingQty(leftNow);
+        if(xqL) xqL.value=String(qset);
+        var dk=dkey(t,i), prev=ui.draft[dk]||{};
+        ui.draft[dk]={qty:String(qset),px:prev.px,preset:prev.preset,pq:prev.pq,ppx:prev.ppx};
+        return;
       }
       var xr=btn.closest('.stage');
       var xp=xr&&xr.querySelector('input[data-expx]'), xq=xr&&xr.querySelector('input[data-exqty]');
@@ -732,11 +886,14 @@
       var d=ui.draft[k]||(ui.draft[k]={});
       if(inp.matches('[data-expx]')) d.px=inp.value; else d.qty=inp.value;
     }
-    $('trees').addEventListener('input',function(e){ onCur(e); onName(e); onExitDraft(e); });
+    $('trees').addEventListener('input',function(e){
+      onCur(e); onName(e); onExitDraft(e);
+      if(e.target && e.target.matches && e.target.matches('.entry-form input[name="tname"]')) ui.nameTouched=true;
+    });
     $('trees').addEventListener('keydown',function(e){
       if(e.key==='Enter'&&e.target.matches('input[data-ts]')){ e.preventDefault(); e.target.blur(); }
     });
-    $('trees').addEventListener('focusin',function(e){ if(e.target.matches('input[data-ts],input[data-exqty]')) e.target.select(); });
+    $('trees').addEventListener('focusin',function(e){ if(e.target.matches('input[data-ts],input[data-exqty],input[name="price"]')) e.target.select(); });
     $('trees').addEventListener('change',function(e){
       var ts=e.target.closest('input[data-ts]');
       if(ts){
